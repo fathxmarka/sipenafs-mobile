@@ -67,6 +67,11 @@ Tautan Permanen Versi Terbaru:
 - Khusus 64-Bit: https://github.com/${GITHUB_REPO}/releases/latest/download/sipenafs-mobile-64bit.apk
 
 Apa yang Baru di Versi ${version}:
+• Mode Menunggu Submit (Selesai Lebih Awal Tanpa Pelanggaran CBT):
+  - Siswa yang menyelesaikan ujian lebih awal sebelum batas waktu minimal kini dapat mengunci jawabannya secara permanen (tombol "Selesai & Tunggu") agar soal tertutup.
+  - Kamera AI Proctoring, alarm suara, FLAG_SECURE, dan seluruh deteksi pelanggaran (pindah layar, floating window, split screen, force close) otomatis DIMATIKAN setelah masuk Mode Menunggu Kirim, sehingga aman meletakkan HP di meja sampai jawaban terkirim otomatis.
+• Toleransi Geser Notifikasi Telepon & WhatsApp (Grace Period 2.8 Detik):
+  - Mencegah false positive pelanggaran saat siswa menggeser pop-up notifikasi panggilan atau chat masuk secara singkat di layar ujian.
 • Peningkatan Penulisan Harakat Bahasa Arab di Jawaban Esai CBT Siswa:
   - Panel khusus Harakat lengkap dengan label jelas (Fathah, Kasrah, Dammah, Fathatain, Kasratain, Dammatain, Sukun, Tasydid, Alif Mad, Maddah) plus tombol cepat Tasydid+Harakat (1-tap), tombol Hapus Harakat, Huruf Hijaiyah, Lafadz اللّٰه, dan Angka Arab (٠-٩).
   - Otomatis mengaktifkan tab "Arab & Harakat", arah baca RTL, font lebih besar & lega (anti-terpotong), non-autocorrect untuk teks Arab, serta normalisasi urutan Unicode Tasydid+Vokal agar harakat tidak bertumpuk di Android.

@@ -347,6 +347,12 @@ export default function CbtScreen() {
   );
   const lockWaitMinutes = activeStudentExam ? Math.max(1, Math.ceil(timeLeftSeconds / 60) - (activeStudentExam.min_time_before_submit || 0)) : 0;
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
+  const [isWaitingSubmit, setIsWaitingSubmit] = useState(false);
+  const [isEnteringStandby, setIsEnteringStandby] = useState(false);
+  const isWaitingSubmitRef = useRef(false);
+  useEffect(() => {
+    isWaitingSubmitRef.current = isWaitingSubmit;
+  }, [isWaitingSubmit]);
   const [isTokenPromptOpen, setIsTokenPromptOpen] = useState(false);
   const [inputToken, setInputToken] = useState('');
   const [pendingExamToStart, setPendingExamToStart] = useState<Exam | null>(null);
@@ -402,6 +408,7 @@ export default function CbtScreen() {
   const isHandlingLockViolationRef = useRef(false);
   const isConfirmationAlertOpenRef = useRef(false);
   const focusLostTimerRef = useRef<any>(null);
+  const inactiveGraceTimerRef = useRef<any>(null);
   const saveProgressTimerRef = useRef<any>(null);
   const initialWindowHeightRef = useRef<number>(Dimensions.get('window').height);
   const examJustStartedUntilRef = useRef<number>(0);
@@ -1888,8 +1895,11 @@ Format JSON array murni tanpa pembuka/penutup markdown:
 
     setLoading(true);
     try {
-      // Request camera permission HANYA jika proctoring kamera diaktifkan di pengaturan ujian
-      if (isProctorEnabled(exam) && isFaceDetectEnabled(exam) && !cameraPermission?.granted) {
+      const existingStatusLower = String(exam.results?.[0]?.status || '').toLowerCase();
+      const isExpectedWaitingSubmit = existingStatusLower === 'menunggu submit';
+
+      // Request camera permission HANYA jika proctoring kamera diaktifkan dan belum masuk mode Menunggu Submit
+      if (!isExpectedWaitingSubmit && isProctorEnabled(exam) && isFaceDetectEnabled(exam) && !cameraPermission?.granted) {
         const perm = await requestCameraPermission();
         if (!perm.granted) {
           showToast('Ujian ini mewajibkan kamera depan aktif untuk pengawasan proctoring!', 'error');
@@ -1906,13 +1916,15 @@ Format JSON array murni tanpa pembuka/penutup markdown:
         },
       });
 
+      const waitingSubmitMode = Boolean(res.data?.is_waiting_submit || res.data?.status === 'Menunggu Submit');
+
       const rawLoaded: Question[] = res.data?.questions || res.data?.shuffledQuestions || [];
       // Pastikan seluruh PG & PGK berada di awal, dan seluruh Esai selalu di urutan terakhir
       const loadedNonEssay = rawLoaded.filter((q) => normalizeCbtQuestionType(q.type, q.options) !== 'ESAI');
       const loadedEssay = rawLoaded.filter((q) => normalizeCbtQuestionType(q.type, q.options) === 'ESAI');
       const loadedQuestions = [...loadedNonEssay, ...loadedEssay];
 
-      if (!loadedQuestions || loadedQuestions.length === 0) {
+      if (!waitingSubmitMode && (!loadedQuestions || loadedQuestions.length === 0)) {
         showToast('Belum ada soal pada ujian ini.', 'warning');
         setLoading(false);
         return;
@@ -1946,7 +1958,7 @@ Format JSON array murni tanpa pembuka/penutup markdown:
       // Siapkan deteksi biometrik anti-joki (face-api.js on-device 128-d) jika siswa punya face_descriptor terdaftar
       studentFaceDescriptorRef.current = null;
       const rawFaceDesc = res.data?.student?.face_descriptor;
-      if (rawFaceDesc) {
+      if (rawFaceDesc && !waitingSubmitMode) {
         try {
           const parsedDesc = typeof rawFaceDesc === 'string' ? JSON.parse(rawFaceDesc) : rawFaceDesc;
           if (Array.isArray(parsedDesc) && parsedDesc.length === 128) {
@@ -1959,8 +1971,14 @@ Format JSON array murni tanpa pembuka/penutup markdown:
         } catch {}
       }
 
-      // Aktifkan FLAG_SECURE & KEEP_SCREEN_ON jika proctoring atau kunci layar aktif
-      if (Platform.OS === 'android' && (isTabLockEnabled(mergedExam) || isProctorEnabled(mergedExam)) && FaceProctorNative?.setSecureExamMode) {
+      // Aktifkan FLAG_SECURE & KEEP_SCREEN_ON HANYA jika belum masuk mode Menunggu Submit
+      if (waitingSubmitMode) {
+        try {
+          FaceProctorNative?.setSecureExamMode?.(false);
+          FaceProctorNative?.stopWarningAlarm?.();
+          FaceProctorNative?.releaseFaceRecognizer?.();
+        } catch {}
+      } else if (Platform.OS === 'android' && (isTabLockEnabled(mergedExam) || isProctorEnabled(mergedExam)) && FaceProctorNative?.setSecureExamMode) {
         FaceProctorNative.setSecureExamMode(true);
       }
 
@@ -1985,29 +2003,40 @@ Format JSON array murni tanpa pembuka/penutup markdown:
       studentAnswersRef.current = savedAns;
       examStartedAtRef.current = res.data?.started_at || new Date().toISOString();
 
-      // Simpan penanda sesi aktif di AsyncStorage (untuk deteksi Force Close / Kill App)
+      // Simpan penanda sesi aktif di AsyncStorage hanya saat masih aktif mengerjakan (bukan Menunggu Submit)
       if (studentId) {
-        await AsyncStorage.setItem(
-          `sipena_active_exam_session_${studentId}`,
-          JSON.stringify({
-            examId: String(mergedExam.id),
-            title: mergedExam.title,
-            tabLock: mergedExam.proctor_tab_lock !== false,
-            startedAt: examStartedAtRef.current,
-          })
-        ).catch(() => {});
-      }
-
-      // Hitung sisa durasi ujian yang akurat (memperhitungkan jika resume)
-      const totalDurationSecs = (mergedExam.duration || 60) * 60;
-      let remainingSecs = totalDurationSecs;
-      if (res.data?.started_at) {
-        const elapsed = Math.floor((Date.now() - new Date(res.data.started_at).getTime()) / 1000);
-        if (elapsed > 0 && elapsed < totalDurationSecs) {
-          remainingSecs = Math.max(60, totalDurationSecs - elapsed);
+        if (waitingSubmitMode) {
+          await AsyncStorage.removeItem(`sipena_active_exam_session_${studentId}`).catch(() => {});
+        } else {
+          await AsyncStorage.setItem(
+            `sipena_active_exam_session_${studentId}`,
+            JSON.stringify({
+              examId: String(mergedExam.id),
+              title: mergedExam.title,
+              tabLock: mergedExam.proctor_tab_lock !== false,
+              startedAt: examStartedAtRef.current,
+            })
+          ).catch(() => {});
         }
       }
 
+      // Hitung sisa durasi ujian yang akurat (server_time + min(durationEnd, end_time))
+      const totalDurationSecs = (mergedExam.duration || 60) * 60;
+      const startedAtMs = res.data?.started_at ? new Date(res.data.started_at).getTime() : Date.now();
+      const durationEndMs = (!isNaN(startedAtMs) ? startedAtMs : Date.now()) + totalDurationSecs * 1000;
+      let finalEndMs = durationEndMs;
+      if (mergedExam.end_time) {
+        const examEndMs = new Date(mergedExam.end_time).getTime();
+        if (!isNaN(examEndMs)) {
+          finalEndMs = Math.min(durationEndMs, examEndMs);
+        }
+      }
+      const serverNowMs = res.data?.server_time ? new Date(res.data.server_time).getTime() : Date.now();
+      const effectiveNowMs = !isNaN(serverNowMs) ? serverNowMs : Date.now();
+      const remainingSecs = Math.max(1, Math.floor((finalEndMs - effectiveNowMs) / 1000));
+
+      isWaitingSubmitRef.current = waitingSubmitMode;
+      setIsWaitingSubmit(waitingSubmitMode);
       setActiveStudentExam(mergedExam);
       setStudentQuestions(loadedQuestions);
       setCurrentQuestionIndex(0);
@@ -2031,7 +2060,7 @@ Format JSON array murni tanpa pembuka/penutup markdown:
 
   // Fungsi Terpusat: Kunci Ujian Otomatis saat Keluar App / Split Screen / Floating App (persis Web ExamPanel)
   const triggerSecurityLockViolation = async (violationType: string, reasonMessage: string) => {
-    if (isHandlingLockViolationRef.current || !activeStudentExam || !isStudentExamModalOpen) return;
+    if (isHandlingLockViolationRef.current || !activeStudentExam || !isStudentExamModalOpen || isWaitingSubmitRef.current || isSubmittingExam) return;
     // Jika ujian tidak mengaktifkan kunci tab/layar dan tidak mengaktifkan proctoring, jangan pernah kunci ujian
     if (!isTabLockEnabled(activeStudentExam) && !isProctorEnabled(activeStudentExam)) return;
     isHandlingLockViolationRef.current = true;
@@ -2044,6 +2073,10 @@ Format JSON array murni tanpa pembuka/penutup markdown:
       if (focusLostTimerRef.current) {
         clearTimeout(focusLostTimerRef.current);
         focusLostTimerRef.current = null;
+      }
+      if (inactiveGraceTimerRef.current) {
+        clearTimeout(inactiveGraceTimerRef.current);
+        inactiveGraceTimerRef.current = null;
       }
       if (saveProgressTimerRef.current) {
         clearTimeout(saveProgressTimerRef.current);
@@ -2185,27 +2218,48 @@ Format JSON array murni tanpa pembuka/penutup markdown:
 
   // Timer countdown hook for student
   useEffect(() => {
-    if (!isStudentExamModalOpen || timeLeftSeconds <= 0) return;
+    if (!isStudentExamModalOpen) return;
+
+    const lockThresholdSec = (activeStudentExam && activeStudentExam.allow_early_submit === false)
+      ? Math.max(0, (Number(activeStudentExam.min_time_before_submit) || 0) * 60)
+      : 0;
+
+    if (isWaitingSubmit && timeLeftSeconds <= lockThresholdSec) {
+      finalizeSubmitExam();
+      return;
+    }
+
+    if (timeLeftSeconds <= 0) return;
 
     const timer = setInterval(() => {
       setTimeLeftSeconds((prev) => {
-        if (prev <= 1) {
+        const next = prev - 1;
+        if (isWaitingSubmitRef.current && next <= lockThresholdSec) {
+          clearInterval(timer);
+          finalizeSubmitExam();
+          return Math.max(0, next);
+        }
+        if (next <= 0) {
           clearInterval(timer);
           handleAutoSubmitExam();
           return 0;
         }
-        return prev - 1;
+        return next;
       });
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isStudentExamModalOpen, timeLeftSeconds]);
+  }, [isStudentExamModalOpen, timeLeftSeconds, isWaitingSubmit, activeStudentExam?.allow_early_submit, activeStudentExam?.min_time_before_submit]);
 
   // Intercept tombol Hardware Back Android selama ruang ujian aktif (tanpa memicu Alert yang mengambil fokus jendela)
   useEffect(() => {
     if (!isStudentExamModalOpen) return;
 
     const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isWaitingSubmitRef.current) {
+        setIsStudentExamModalOpen(false);
+        return true;
+      }
       if (zoomImageUrl) {
         setZoomImageUrl(null);
         return true;
@@ -2237,29 +2291,59 @@ Format JSON array murni tanpa pembuka/penutup markdown:
     };
   }, [isStudentExamModalOpen, isNavDrawerOpen, isAnswerCameraModalOpen, zoomImageUrl]);
 
-  // Anti-Cheat Layer 1: AppState Tab/Background Lock Listener (Hanya jika Kunci Layar/Tab Aktif)
+  // Anti-Cheat Layer 1: AppState Tab/Background Lock Listener (Hanya jika Kunci Layar/Tab Aktif & belum Menunggu Submit)
   useEffect(() => {
-    if (!isStudentExamModalOpen || !isTabLockEnabled(activeStudentExam)) return;
+    if (!isStudentExamModalOpen || isWaitingSubmit || !isTabLockEnabled(activeStudentExam)) return;
 
     const subscription = AppState.addEventListener('change', (nextAppState) => {
-      if (isAnswerCameraModalOpen || isSubmittingExam || !isTabLockEnabled(activeStudentExam)) return;
-      if (nextAppState === 'background' || nextAppState === 'inactive') {
+      if (isAnswerCameraModalOpen || isSubmittingExam || isWaitingSubmitRef.current || !isTabLockEnabled(activeStudentExam)) return;
+      if (nextAppState === 'active') {
+        if (inactiveGraceTimerRef.current) {
+          clearTimeout(inactiveGraceTimerRef.current);
+          inactiveGraceTimerRef.current = null;
+        }
+        return;
+      }
+      if (nextAppState === 'background') {
+        if (inactiveGraceTimerRef.current) {
+          clearTimeout(inactiveGraceTimerRef.current);
+          inactiveGraceTimerRef.current = null;
+        }
         triggerSecurityLockViolation(
           'TAB_SWITCH_VIOLATION',
           'Anda terdeteksi keluar dari aplikasi ujian / berpindah layar'
         );
+      } else if (nextAppState === 'inactive') {
+        if (Date.now() < examJustStartedUntilRef.current) return;
+        // Beri masa tenggang 2.8 detik saat status 'inactive' (banner WA / telepon masuk / geser notif)
+        if (inactiveGraceTimerRef.current) clearTimeout(inactiveGraceTimerRef.current);
+        inactiveGraceTimerRef.current = setTimeout(() => {
+          inactiveGraceTimerRef.current = null;
+          if (!isAnswerCameraModalOpen && !isSubmittingExam && isTabLockEnabled(activeStudentExam)) {
+            triggerSecurityLockViolation(
+              'TAB_SWITCH_VIOLATION',
+              'Anda terdeteksi meninggalkan fokus layar ujian terlalu lama'
+            );
+          }
+        }, 2800);
       }
     });
 
-    return () => subscription.remove();
-  }, [isStudentExamModalOpen, activeStudentExam, isAnswerCameraModalOpen, isSubmittingExam]);
+    return () => {
+      subscription.remove();
+      if (inactiveGraceTimerRef.current) {
+        clearTimeout(inactiveGraceTimerRef.current);
+        inactiveGraceTimerRef.current = null;
+      }
+    };
+  }, [isStudentExamModalOpen, activeStudentExam, isAnswerCameraModalOpen, isSubmittingExam, isWaitingSubmit]);
 
-  // Anti-Cheat Layer 2: Native Split-Screen, Multi-Window & Floating Pop-Up Window Detector (Hanya jika Kunci Layar/Tab Aktif)
+  // Anti-Cheat Layer 2: Native Split-Screen, Multi-Window & Floating Pop-Up Window Detector (Hanya jika Kunci Layar/Tab Aktif & belum Menunggu Submit)
   useEffect(() => {
-    if (!isStudentExamModalOpen || !isTabLockEnabled(activeStudentExam)) return;
+    if (!isStudentExamModalOpen || isWaitingSubmit || !isTabLockEnabled(activeStudentExam)) return;
 
     const nativeSub = DeviceEventEmitter.addListener('CBT_WINDOW_SECURITY', (evt: any) => {
-      if (!evt || isAnswerCameraModalOpen || isSubmittingExam || !isTabLockEnabled(activeStudentExam)) return;
+      if (!evt || isAnswerCameraModalOpen || isSubmittingExam || isWaitingSubmitRef.current || !isTabLockEnabled(activeStudentExam)) return;
 
       if (evt.type === 'SPLIT_SCREEN') {
         triggerSecurityLockViolation(
@@ -2270,8 +2354,8 @@ Format JSON array murni tanpa pembuka/penutup markdown:
         if (!isTabLockEnabled(activeStudentExam)) return;
         if (isConfirmationAlertOpenRef.current) return;
         if (Date.now() < examJustStartedUntilRef.current) return;
-        // Beri jeda 1.4 detik untuk menghindari false positive dialog sistem sesaat;
-        // jika fokus tetap hilang > 1.4 detik (Floating WA/Browser/Notifikasi) -> KUNCI!
+        // Beri jeda 2.8 detik untuk menghindari false positive saat menggeser notif WA/telepon masuk;
+        // jika fokus tetap hilang > 2.8 detik (Floating WA/Browser/Notifikasi dibuka lama) -> KUNCI!
         if (focusLostTimerRef.current) clearTimeout(focusLostTimerRef.current);
         focusLostTimerRef.current = setTimeout(() => {
           if (!isAnswerCameraModalOpen && !isConfirmationAlertOpenRef.current && !isSubmittingExam && isTabLockEnabled(activeStudentExam)) {
@@ -2280,7 +2364,7 @@ Format JSON array murni tanpa pembuka/penutup markdown:
               'Terdeteksi membuka jendela mengambang (Floating App) atau panel notifikasi di atas layar ujian'
             );
           }
-        }, 1400);
+        }, 2800);
       } else if (evt.type === 'WINDOW_FOCUS_GAINED') {
         if (focusLostTimerRef.current) {
           clearTimeout(focusLostTimerRef.current);
@@ -2291,7 +2375,7 @@ Format JSON array murni tanpa pembuka/penutup markdown:
 
     // Anti-Cheat Layer 3: Dimensions Listener (deteksi paksa layar menyusut / Freeform / Split Screen)
     const dimSub = Dimensions.addEventListener('change', async ({ window, screen }) => {
-      if (isAnswerCameraModalOpen || isSubmittingExam || !isTabLockEnabled(activeStudentExam)) return;
+      if (isAnswerCameraModalOpen || isSubmittingExam || isWaitingSubmitRef.current || !isTabLockEnabled(activeStudentExam)) return;
       const screenArea = (screen?.width || SCREEN_WIDTH) * (screen?.height || SCREEN_HEIGHT);
       const winArea = (window?.width || 0) * (window?.height || 0);
       if (screenArea > 0 && winArea > 0 && winArea < screenArea * 0.72) {
@@ -2324,17 +2408,21 @@ Format JSON array murni tanpa pembuka/penutup markdown:
         clearTimeout(focusLostTimerRef.current);
         focusLostTimerRef.current = null;
       }
+      if (inactiveGraceTimerRef.current) {
+        clearTimeout(inactiveGraceTimerRef.current);
+        inactiveGraceTimerRef.current = null;
+      }
     };
-  }, [isStudentExamModalOpen, activeStudentExam, isAnswerCameraModalOpen, isSubmittingExam]);
+  }, [isStudentExamModalOpen, activeStudentExam, isAnswerCameraModalOpen, isSubmittingExam, isWaitingSubmit]);
 
-  // Anti-Cheat Layer 4: Active On-Device AI Face Proctoring Loop (Hanya jika Proctoring Kamera Aktif)
+  // Anti-Cheat Layer 4: Active On-Device AI Face Proctoring Loop (Hanya jika Proctoring Kamera Aktif & belum Menunggu Submit)
   useEffect(() => {
-    if (!isStudentExamModalOpen || !isProctorEnabled(activeStudentExam) || !isFaceDetectEnabled(activeStudentExam)) return;
+    if (!isStudentExamModalOpen || isWaitingSubmit || !isProctorEnabled(activeStudentExam) || !isFaceDetectEnabled(activeStudentExam)) return;
 
     const intervalMs = Math.max(3000, (Number(activeStudentExam?.proctor_face_interval) || 3) * 1000);
 
     const runActiveFaceMonitor = async () => {
-      if (isFaceScanningRef.current || isAnswerCameraModalOpen || isSubmittingExam || isHandlingLockViolationRef.current) {
+      if (isFaceScanningRef.current || isAnswerCameraModalOpen || isSubmittingExam || isWaitingSubmitRef.current || isHandlingLockViolationRef.current) {
         return;
       }
       isFaceScanningRef.current = true;
@@ -2517,7 +2605,7 @@ Format JSON array murni tanpa pembuka/penutup markdown:
       try { FaceProctorNative?.stopWarningAlarm(); } catch {}
       try { FaceProctorNative?.releaseFaceRecognizer?.(); } catch {}
     };
-  }, [isStudentExamModalOpen, activeStudentExam, cameraPermission?.granted, isAnswerCameraModalOpen, isSubmittingExam]);
+  }, [isStudentExamModalOpen, activeStudentExam, cameraPermission?.granted, isAnswerCameraModalOpen, isSubmittingExam, isWaitingSubmit]);
 
   const formatTimer = (seconds: number) => {
     const h = Math.floor(seconds / 3600);
@@ -2531,6 +2619,7 @@ Format JSON array murni tanpa pembuka/penutup markdown:
 
   // Dual-Layer Auto-Save: 0ms ke AsyncStorage lokal + Debounced 3.5 detik ke server (anti spam 1.500 siswa!)
   const scheduleDebouncedSaveProgress = (updatedAnswers: { [questionId: string]: any }) => {
+    if (isWaitingSubmitRef.current) return;
     studentAnswersRef.current = updatedAnswers;
     const studentId = user?.student_id || user?.id;
     if (activeStudentExam && studentId) {
@@ -2657,22 +2746,124 @@ Format JSON array murni tanpa pembuka/penutup markdown:
     finalizeSubmitExam();
   };
 
-  const handleConfirmSubmit = () => {
-    if (isFinishLocked) {
-      showToast(`Tombol selesai ujian baru aktif saat sisa waktu kurang dari ${activeStudentExam?.min_time_before_submit || 0} menit (${lockWaitMinutes} menit lagi).`, 'warning');
-      Alert.alert(
-        'Tombol Terkunci',
-        `Ujian tidak dapat diselesaikan lebih awal.\n\nTombol selesai ujian baru akan aktif saat sisa waktu ujian kurang dari ${activeStudentExam?.min_time_before_submit || 0} menit (${lockWaitMinutes} menit lagi).`,
-        [{ text: 'Mengerti', style: 'default' }]
-      );
-      return;
-    }
+  const buildSanitizedAnswersForSubmit = () => {
+    const rawAnswersObj = studentAnswersRef.current || studentAnswers;
+    const sanitizedAnswers: { [key: string]: any } = { ...rawAnswersObj };
 
+    // Normalisasi format jawaban sebelum submit/ready-submit agar PG, PGK, dan Esai 100% terbaca akurat di server
+    studentQuestions.forEach((q) => {
+      const qId = String(q.id);
+      const val = rawAnswersObj[qId];
+      if (val === undefined || val === null) return;
+      const kind = normalizeCbtQuestionType(q.type, q.options);
+      if (kind === 'PG') {
+        const picked = parseSelectedOptionKeys(val);
+        if (picked.length > 0) sanitizedAnswers[qId] = picked[0];
+        else delete sanitizedAnswers[qId];
+      } else if (kind === 'PGK') {
+        const picked = parseSelectedOptionKeys(val);
+        if (picked.length > 0) sanitizedAnswers[qId] = picked.join(',');
+        else delete sanitizedAnswers[qId];
+      } else {
+        if (typeof val === 'object' && !Array.isArray(val)) {
+          sanitizedAnswers[qId] = {
+            answer: String(val.answer || ''),
+            image_url: val.image_url || null,
+          };
+        } else {
+          sanitizedAnswers[qId] = {
+            answer: String(val || ''),
+            image_url: null,
+          };
+        }
+      }
+    });
+
+    return sanitizedAnswers;
+  };
+
+  const enterWaitingSubmitMode = async () => {
+    if (!activeStudentExam || isEnteringStandby || isSubmittingExam) return;
+    setIsEnteringStandby(true);
+    try {
+      if (saveProgressTimerRef.current) {
+        clearTimeout(saveProgressTimerRef.current);
+        saveProgressTimerRef.current = null;
+      }
+
+      const studentId = user?.student_id || user?.id;
+      const sanitizedAnswers = buildSanitizedAnswersForSubmit();
+
+      await axios.post(
+        `${apiUrl}/api/exams/${activeStudentExam.id}/ready-submit`,
+        { answers: sanitizedAnswers },
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: 20000,
+        }
+      );
+
+      // Matikan FLAG_SECURE, alarm wajah, recognizer, dan penanda Force Close segera!
+      try {
+        FaceProctorNative?.setSecureExamMode?.(false);
+        FaceProctorNative?.stopWarningAlarm?.();
+        FaceProctorNative?.releaseFaceRecognizer?.();
+      } catch {}
+
+      if (studentId) {
+        await AsyncStorage.removeItem(`sipena_active_exam_session_${studentId}`).catch(() => {});
+      }
+
+      isWaitingSubmitRef.current = true;
+      setIsWaitingSubmit(true);
+      setIsNavDrawerOpen(false);
+      setZoomImageUrl(null);
+      setProctorAlertBanner(null);
+      setProctorFaceStatus('ok');
+      showToast('Jawaban dikunci! Kamera AI & pengawas dimatikan hingga waktu kirim.', 'success');
+      fetchStudentExamsList();
+    } catch (err: any) {
+      console.error('Enter waiting submit error:', err);
+      showToast(err.response?.data?.message || 'Gagal mengunci jawaban untuk mode tunggu.', 'error');
+    } finally {
+      setIsEnteringStandby(false);
+    }
+  };
+
+  const handleConfirmSubmit = () => {
     const totalQ = studentQuestions.length;
     const answeredCount = studentQuestions.filter((q) =>
       isCbtQuestionAnswered(studentAnswersRef.current[q.id], q.type)
     ).length;
     const unansweredCount = totalQ - answeredCount;
+
+    if (isFinishLocked) {
+      const minMinutes = Number(activeStudentExam?.min_time_before_submit) || 0;
+      isConfirmationAlertOpenRef.current = true;
+      Alert.alert(
+        'Kunci Jawaban & Masuk Mode Tunggu?',
+        `Terjawab ${answeredCount} dari ${totalQ} soal.${unansweredCount > 0 ? ` (${unansweredCount} soal belum dijawab)` : ''}\n\nBatas pengiriman otomatis (${minMinutes} menit terakhir) baru tercapai ~${lockWaitMinutes} menit lagi.\n\nJika lanjut:\n• Jawaban dikunci permanen & soal ditutup.\n• Kamera AI, alarm, dan kunci aplikasi DIMATIKAN — Anda aman meletakkan HP di meja.\n• Jawaban akan otomatis terkirim saat waktu tunggu habis.`,
+        [
+          {
+            text: 'Periksa Lagi',
+            style: 'cancel',
+            onPress: () => { isConfirmationAlertOpenRef.current = false; },
+          },
+          {
+            text: 'Ya, Kunci & Tunggu',
+            style: 'default',
+            onPress: () => {
+              isConfirmationAlertOpenRef.current = false;
+              enterWaitingSubmitMode();
+            },
+          },
+        ],
+        {
+          onDismiss: () => { isConfirmationAlertOpenRef.current = false; },
+        }
+      );
+      return;
+    }
 
     isConfirmationAlertOpenRef.current = true;
     Alert.alert(
@@ -2712,37 +2903,7 @@ Format JSON array murni tanpa pembuka/penutup markdown:
       }
 
       const studentId = user?.student_id || user?.id;
-      const rawAnswersObj = studentAnswersRef.current || studentAnswers;
-      const sanitizedAnswers: { [key: string]: any } = { ...rawAnswersObj };
-
-      // Normalisasi format jawaban sebelum submit agar PG, PGK, dan Esai 100% terbaca akurat di server
-      studentQuestions.forEach((q) => {
-        const qId = String(q.id);
-        const val = rawAnswersObj[qId];
-        if (val === undefined || val === null) return;
-        const kind = normalizeCbtQuestionType(q.type, q.options);
-        if (kind === 'PG') {
-          const picked = parseSelectedOptionKeys(val);
-          if (picked.length > 0) sanitizedAnswers[qId] = picked[0];
-          else delete sanitizedAnswers[qId];
-        } else if (kind === 'PGK') {
-          const picked = parseSelectedOptionKeys(val);
-          if (picked.length > 0) sanitizedAnswers[qId] = picked.join(',');
-          else delete sanitizedAnswers[qId];
-        } else {
-          if (typeof val === 'object' && !Array.isArray(val)) {
-            sanitizedAnswers[qId] = {
-              answer: String(val.answer || ''),
-              image_url: val.image_url || null,
-            };
-          } else {
-            sanitizedAnswers[qId] = {
-              answer: String(val || ''),
-              image_url: null,
-            };
-          }
-        }
-      });
+      const sanitizedAnswers = buildSanitizedAnswersForSubmit();
 
       // KIRIM OBJEK answers LANGSUNG (BUKAN JSON.stringify!) agar penilaian skor PG/PGK/Esai 100% akurat
       const res = await axios.post(
@@ -2774,6 +2935,8 @@ Format JSON array murni tanpa pembuka/penutup markdown:
         ]).catch(() => {});
       }
 
+      isWaitingSubmitRef.current = false;
+      setIsWaitingSubmit(false);
       setProctorAlertBanner(null);
       setIsNavDrawerOpen(false);
       setZoomImageUrl(null);
@@ -3132,10 +3295,11 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                   const statusLower = String(studentResult?.status || '').toLowerCase();
                   const isPermanentBlocked = statusLower.includes('blokir permanen');
                   const isViolationLocked = statusLower.includes('terkunci');
-                  const isFinished = !isPermanentBlocked && !isViolationLocked && (
+                  const isWaitingSubmitResult = !isPermanentBlocked && !isViolationLocked && statusLower === 'menunggu submit';
+                  const isFinished = !isPermanentBlocked && !isViolationLocked && !isWaitingSubmitResult && (
                     !!studentResult?.finished_at || statusLower === 'selesai' || statusLower.includes('menunggu koreksi')
                   );
-                  const isResuming = !isFinished && !isPermanentBlocked && !isViolationLocked && !!studentResult?.started_at;
+                  const isResuming = !isFinished && !isPermanentBlocked && !isViolationLocked && !isWaitingSubmitResult && !!studentResult?.started_at;
 
                   const nowMs = Date.now();
                   const startDateObj = exam.start_time ? new Date(exam.start_time) : null;
@@ -3230,6 +3394,15 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                             <Text style={styles.finishedStatusText}>Selesai Dikerjakan</Text>
                           </View>
                         </View>
+                      ) : isWaitingSubmitResult ? (
+                        <TouchableOpacity
+                          style={[styles.startExamBtn, { backgroundColor: '#059669' }]}
+                          onPress={() => startExamArena(exam)}
+                          activeOpacity={0.85}
+                        >
+                          <Ionicons name="checkmark-done-circle" size={18} color="#FFFFFF" />
+                          <Text style={styles.startExamBtnText}>Mode Tunggu Kirim • Lihat Status</Text>
+                        </TouchableOpacity>
                       ) : isNotStartedYet ? (
                         <TouchableOpacity
                           style={[styles.startExamBtn, { backgroundColor: '#94A3B8' }]}
@@ -6063,7 +6236,9 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                 {activeStudentExam?.title}
               </Text>
               <Text style={styles.arenaSubject}>
-                {activeStudentExam?.subject?.name} • Soal {currentQuestionIndex + 1} dari {studentQuestions.length}
+                {isWaitingSubmit
+                  ? `${activeStudentExam?.subject?.name || ''} • Mode Menunggu Kirim`
+                  : `${activeStudentExam?.subject?.name || ''} • Soal ${currentQuestionIndex + 1} dari ${studentQuestions.length}`}
               </Text>
             </View>
 
@@ -6076,21 +6251,107 @@ Format JSON array murni tanpa pembuka/penutup markdown:
             </View>
 
             {/* Questions Grid Navigator Trigger */}
-            <TouchableOpacity style={styles.gridNavTriggerBtn} onPress={() => setIsNavDrawerOpen(true)}>
-              <Ionicons name="grid-outline" size={20} color="#0EA5E9" />
-            </TouchableOpacity>
+            {!isWaitingSubmit && (
+              <TouchableOpacity style={styles.gridNavTriggerBtn} onPress={() => setIsNavDrawerOpen(true)}>
+                <Ionicons name="grid-outline" size={20} color="#0EA5E9" />
+              </TouchableOpacity>
+            )}
           </View>
 
+          {isWaitingSubmit ? (
+            (() => {
+              const minMinutes = Number(activeStudentExam?.min_time_before_submit) || 0;
+              const lockThresholdSec = activeStudentExam && activeStudentExam.allow_early_submit === false ? Math.max(0, minMinutes * 60) : 0;
+              const waitRemainingSec = Math.max(0, timeLeftSeconds - lockThresholdSec);
+              const canSubmitNow = waitRemainingSec <= 0;
+              return (
+                <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 20, backgroundColor: '#F0FDF4' }}>
+                  <View style={{ backgroundColor: '#FFFFFF', borderRadius: 20, padding: 24, borderWidth: 1, borderColor: '#BBF7D0', alignItems: 'center' }}>
+                    <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: '#D1FAE5', alignItems: 'center', justifyContent: 'center', marginBottom: 12 }}>
+                      <Ionicons name="shield-checkmark" size={34} color="#059669" />
+                    </View>
+                    <View style={{ backgroundColor: '#ECFDF5', paddingHorizontal: 12, paddingVertical: 4, borderRadius: 999, marginBottom: 10 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#047857' }}>MODE MENUNGGU KIRIM OTOMATIS</Text>
+                    </View>
+                    <Text style={{ fontSize: 19, fontWeight: '800', color: '#0F172A', textAlign: 'center', marginBottom: 6 }}>
+                      Jawaban Sudah Dikunci &amp; Aman
+                    </Text>
+                    <Text style={{ fontSize: 13, color: '#475569', textAlign: 'center', marginBottom: 16 }}>
+                      {activeStudentExam?.title}{activeStudentExam?.subject?.name ? ` — ${activeStudentExam.subject.name}` : ''}
+                    </Text>
+
+                    <View style={{ width: '100%', backgroundColor: '#F8FAFC', borderRadius: 14, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center', marginBottom: 14 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: '#64748B', marginBottom: 4 }}>
+                        {canSubmitNow ? 'Siap Dikirim Sekarang' : 'Pengiriman Otomatis Dalam'}
+                      </Text>
+                      <Text style={{ fontSize: 32, fontWeight: '800', color: '#059669', fontVariant: ['tabular-nums'] }}>
+                        {formatTimer(waitRemainingSec)}
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 4, textAlign: 'center' }}>
+                        Sisa waktu ujian: {formatTimer(timeLeftSeconds)}
+                        {activeStudentExam?.allow_early_submit === false && minMinutes > 0 ? ` (terkirim saat sisa ≤ ${minMinutes}m)` : ''}
+                      </Text>
+                    </View>
+
+                    <View style={{ width: '100%', backgroundColor: '#ECFDF5', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#A7F3D0', marginBottom: 18 }}>
+                      <Text style={{ fontSize: 12.5, color: '#065F46', lineHeight: 19 }}>
+                        <Text style={{ fontWeight: '800' }}>Kamera AI Proctoring, alarm, dan kunci aplikasi sudah DIMATIKAN.</Text> Anda aman meletakkan HP di meja atau keluar sementara tanpa pelanggaran. Jawaban terkunci dan akan dikirim otomatis oleh aplikasi/server.
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.startExamBtn,
+                        { width: '100%', backgroundColor: canSubmitNow && !isSubmittingExam ? '#059669' : '#94A3B8', marginBottom: 10 },
+                      ]}
+                      disabled={!canSubmitNow || isSubmittingExam}
+                      onPress={finalizeSubmitExam}
+                    >
+                      {isSubmittingExam ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <Ionicons name="cloud-upload-outline" size={18} color="#FFFFFF" />
+                      )}
+                      <Text style={styles.startExamBtnText}>
+                        {isSubmittingExam ? 'Mengirim Jawaban...' : canSubmitNow ? 'Kirim Jawaban Sekarang' : `Menunggu Kirim (${formatTimer(waitRemainingSec)})`}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={{
+                        width: '100%',
+                        paddingVertical: 12,
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        borderColor: '#CBD5E1',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                      onPress={() => {
+                        setIsStudentExamModalOpen(false);
+                        fetchStudentExamsList();
+                      }}
+                    >
+                      <Text style={{ fontSize: 13.5, fontWeight: '700', color: '#475569' }}>
+                        Tutup &amp; Kembali ke Daftar Ujian
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </ScrollView>
+              );
+            })()
+          ) : (
+            <>
           {/* Active Red Warning Banner when Face Lost or Multiple Faces */}
-          {Boolean(proctorAlertBanner) && (
+          {Boolean(proctorAlertBanner) && !isWaitingSubmit && (
             <View style={styles.proctorAlertBannerBox}>
               <Ionicons name="warning" size={18} color="#FFFFFF" />
               <Text style={styles.proctorAlertBannerText}>{proctorAlertBanner}</Text>
             </View>
           )}
 
-          {/* Floating Draggable Camera Preview Box (Hanya tampil jika kamera proctoring aktif) */}
-          {isProctorEnabled(activeStudentExam) && isFaceDetectEnabled(activeStudentExam) && (
+          {/* Floating Draggable Camera Preview Box (Hanya tampil jika kamera proctoring aktif & belum Menunggu Submit) */}
+          {isProctorEnabled(activeStudentExam) && isFaceDetectEnabled(activeStudentExam) && !isWaitingSubmit && (
             <Animated.View
               style={[
                 styles.floatingCameraWrapper,
@@ -6583,21 +6844,23 @@ Format JSON array murni tanpa pembuka/penutup markdown:
               </TouchableOpacity>
             ) : (
               <TouchableOpacity 
-                style={[styles.arenaFinishBtn, (isFinishLocked || isSubmittingExam) && { backgroundColor: '#94A3B8' }]} 
-                disabled={isSubmittingExam}
+                style={[styles.arenaFinishBtn, (isSubmittingExam || isEnteringStandby) ? { backgroundColor: '#94A3B8' } : isFinishLocked ? { backgroundColor: '#059669' } : null]} 
+                disabled={isSubmittingExam || isEnteringStandby}
                 onPress={handleConfirmSubmit}
               >
-                {isSubmittingExam ? (
+                {(isSubmittingExam || isEnteringStandby) ? (
                   <ActivityIndicator size="small" color="#FFFFFF" />
                 ) : (
-                  <Ionicons name={isFinishLocked ? "lock-closed" : "checkmark-done"} size={18} color="#FFFFFF" />
+                  <Ionicons name={isFinishLocked ? "shield-checkmark-outline" : "checkmark-done"} size={18} color="#FFFFFF" />
                 )}
                 <Text style={styles.arenaFinishBtnText}>
-                  {isSubmittingExam ? 'Mengirim...' : isFinishLocked ? `Terkunci (${lockWaitMinutes}m)` : 'Selesai'}
+                  {isSubmittingExam ? 'Mengirim...' : isEnteringStandby ? 'Mengunci...' : isFinishLocked ? `Selesai & Tunggu (${lockWaitMinutes}m)` : 'Selesai'}
                 </Text>
               </TouchableOpacity>
             )}
           </View>
+            </>
+          )}
 
           {/* Question Grid Navigator Overlay (In-Activity agar tidak mengganggu fokus jendela utama) */}
           {isNavDrawerOpen && (
@@ -6700,15 +6963,17 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                 </ScrollView>
 
                 <TouchableOpacity 
-                  style={[styles.saveSubmitBtn, (isFinishLocked || isSubmittingExam) && { backgroundColor: '#94A3B8' }]} 
-                  disabled={isSubmittingExam}
+                  style={[styles.saveSubmitBtn, (isSubmittingExam || isEnteringStandby) ? { backgroundColor: '#94A3B8' } : isFinishLocked ? { backgroundColor: '#059669' } : null]} 
+                  disabled={isSubmittingExam || isEnteringStandby}
                   onPress={handleConfirmSubmit}
                 >
                   <Text style={styles.saveSubmitBtnText}>
                     {isSubmittingExam
                       ? 'Mengirim Jawaban...'
+                      : isEnteringStandby
+                      ? 'Mengunci Jawaban...'
                       : isFinishLocked
-                      ? `Terkunci (${lockWaitMinutes}m lagi)`
+                      ? `Selesai & Masuk Mode Tunggu (${lockWaitMinutes}m)`
                       : 'Selesaikan Ujian Sekarang'}
                   </Text>
                 </TouchableOpacity>
