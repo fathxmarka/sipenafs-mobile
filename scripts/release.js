@@ -67,6 +67,10 @@ Tautan Permanen Versi Terbaru:
 - Khusus 64-Bit: https://github.com/${GITHUB_REPO}/releases/latest/download/sipenafs-mobile-64bit.apk
 
 Apa yang Baru di Versi ${version}:
+• Notifikasi & Ucapan Ulang Tahun (Guru & Siswa):
+  - Menampilkan notifikasi ulang tahun harian untuk Guru/Staf dan Siswa langsung di Dashboard Utama (mendukung banyak orang berulang tahun di hari yang sama secara ringkas dengan filter Semua/Guru/Siswa).
+  - Tim SIPENAFS otomatis mengirim ucapan & doa-doa terbaik pertama (#1) kepada yang berulang tahun serta muncul di tab Notifikasi.
+  - Badge interaktif "Beri Ucapan" memungkinkan seluruh guru dan siswa saling mengirim 1 ucapan selamat ulang tahun & doa dilengkapi pilihan stiker reaksi dan pembaruan real-time.
 • Perbaikan Word-Wrap Teks & Tabel Soal CBT:
   - Menormalkan entitas non-breaking space (&nbsp;, &#160;, \u00A0) hasil copy-paste Word menjadi spasi normal agar teks soal dan wacana otomatis turun baris (wrap) dengan nyaman di layar HP.
   - Memperketat proteksi word-wrap serta scroll horizontal mandiri untuk tabel/rumus panjang di WebView soal CBT agar tampilan tetap rapi dan mudah dibaca.

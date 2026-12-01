@@ -57,11 +57,13 @@ export default function NotifikasiScreen() {
 
           if (resNotifications.status === 'fulfilled' && resNotifications.value.data?.success && Array.isArray(resNotifications.value.data.data)) {
             const notifItems = resNotifications.value.data.data.map((item: any, idx: number) => {
-              const isMaint = item.type?.toUpperCase() === 'MAINTENANCE';
+              const upperType = String(item.type || '').toUpperCase();
+              const isMaint = upperType === 'MAINTENANCE';
+              const isBday = upperType === 'BIRTHDAY';
               return {
                 id: item.id?.toString() || `notif-${idx}`,
-                type: (isMaint ? 'maintenance' : 'pengumuman') as any,
-                title: item.title || (isMaint ? 'Pengingat Maintenance' : 'Pemberitahuan'),
+                type: (isMaint ? 'maintenance' : isBday ? 'ulangtahun' : 'pengumuman') as any,
+                title: item.title || (isMaint ? 'Pengingat Maintenance' : isBday ? 'Selamat Ulang Tahun!' : 'Pemberitahuan'),
                 body: item.message || item.body || '',
                 time: item.created_at ? new Date(item.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) : 'Hari ini',
                 isRead: Boolean(item.is_read),
@@ -120,6 +122,8 @@ export default function NotifikasiScreen() {
 
     if (item?.type === 'maintenance' || item?.path?.includes('assets')) {
       router.push('/modules/sarpras');
+    } else if ((item?.type as any) === 'ulangtahun') {
+      router.push('/(tabs)');
     } else if (item?.id?.startsWith('ann-') || item?.type === 'pengumuman') {
       setSelectedAnnouncement(item);
     }
@@ -143,6 +147,8 @@ export default function NotifikasiScreen() {
         return { icon: 'card' as const, color: '#EF4444', bg: '#FEF2F2' };
       case 'maintenance':
         return { icon: 'construct' as const, color: '#EA580C', bg: '#FFF7ED' };
+      case 'ulangtahun':
+        return { icon: 'gift' as const, color: '#D97706', bg: '#FEF3C7' };
       default:
         return { icon: 'megaphone' as const, color: '#F59E0B', bg: '#FFFBEB' };
     }

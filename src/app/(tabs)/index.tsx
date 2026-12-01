@@ -11,6 +11,7 @@ import axios from 'axios';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { StudentFaceModal } from '../../components/StudentFaceModal';
 import { Toast, ToastType } from '../../components/ui/Toast';
+import BirthdaySection from '../../components/BirthdaySection';
 
 type RoleViewType = 'auto' | 'admin' | 'guru' | 'siswa' | 'ortu';
 
@@ -79,6 +80,7 @@ export default function HomeScreen() {
   const [studentAttAction, setStudentAttAction] = useState<'check-in' | 'check-out'>('check-in');
   const [schoolLocation, setSchoolLocation] = useState<any>(null);
   const [isFaceRegistered, setIsFaceRegistered] = useState(false);
+  const [birthdayRefreshKey, setBirthdayRefreshKey] = useState(0);
   const [toast, setToast] = useState<{ visible: boolean; message: string; type: ToastType }>({
     visible: false,
     message: '',
@@ -123,6 +125,7 @@ export default function HomeScreen() {
       }
       if (storedSchool) setSchoolName(storedSchool);
       if (apiUrlStored) setApiUrl(apiUrlStored);
+      setBirthdayRefreshKey((k) => k + 1);
 
       const apiUrl = apiUrlStored;
 
@@ -755,6 +758,14 @@ export default function HomeScreen() {
               <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>Ubah</Text>
             </TouchableOpacity>
           </View>
+        )}
+        {/* Banner Notifikasi & Ucapan Ulang Tahun (Semua Guru, Siswa & Admin) */}
+        {effectiveRole !== 'ortu' && Boolean(apiUrl) && (
+          <BirthdaySection
+            apiUrl={apiUrl}
+            refreshKey={birthdayRefreshKey}
+            onToast={(message, type) => setToast({ visible: true, message, type })}
+          />
         )}
         {/* ======================================================== */}
         {/* ROLE 1: DASHBOARD GURU                                    */}
