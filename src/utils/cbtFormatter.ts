@@ -71,6 +71,14 @@ export function decodeNumericEntities(input: string): string {
     });
 }
 
+/**
+ * Normalizes non-breaking space entities and Unicode NBSP (\u00A0) into standard spaces
+ * so wrapped paragraphs pasted from Word/HTML break cleanly across mobile screens.
+ */
+export function normalizeNonBreakingSpaces(input: string): string {
+  return input.replace(/&nbsp;|&#0*160;|&#x0*a0;|\u00A0/gi, ' ');
+}
+
 export function hasArabicScript(text: string | null | undefined): boolean {
   if (!text || typeof text !== 'string') return false;
   return /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text);
@@ -348,7 +356,7 @@ export function normalizeQuestionOptions(rawOptions: any): { [key: string]: stri
 
 export function renderCbtHtmlWithKatex(content: string | null | undefined, apiUrl: string): string {
   if (!content || typeof content !== 'string') return '';
-  let processed = content;
+  let processed = normalizeNonBreakingSpaces(content);
 
   // Auto-wrap bare LaTeX expressions
   const hasMathDelimiters =
@@ -428,8 +436,8 @@ export function renderCbtHtmlWithKatex(content: string | null | undefined, apiUr
     return `${pre}${resolved}${post}`;
   });
 
-  // 7. Decode numeric entities cleanly
-  processed = decodeNumericEntities(processed);
+  // 7. Decode numeric entities cleanly and ensure no non-breaking space glues lines horizontally
+  processed = normalizeNonBreakingSpaces(decodeNumericEntities(processed));
 
   return processed;
 }
@@ -465,10 +473,11 @@ export function formatCbtText(raw: string | null | undefined): string {
   // 5. Decode numeric entities with full Unicode codePoint support
   text = decodeNumericEntities(text);
 
-  // 6. Decode named HTML entities
+  // 6. Decode named HTML entities and normalize any remaining non-breaking spaces
   for (const [entity, char] of Object.entries(HTML_ENTITIES)) {
     text = text.replaceAll(entity, char);
   }
+  text = normalizeNonBreakingSpaces(text);
 
   // 7. Format common LaTeX fractions and roots
   text = text.replace(/\\(?:dfrac|frac)\{([^{}]+)\}\{([^{}]+)\}/g, '($1 / $2)');

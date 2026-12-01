@@ -67,6 +67,9 @@ Tautan Permanen Versi Terbaru:
 - Khusus 64-Bit: https://github.com/${GITHUB_REPO}/releases/latest/download/sipenafs-mobile-64bit.apk
 
 Apa yang Baru di Versi ${version}:
+• Perbaikan Word-Wrap Teks & Tabel Soal CBT:
+  - Menormalkan entitas non-breaking space (&nbsp;, &#160;, \u00A0) hasil copy-paste Word menjadi spasi normal agar teks soal dan wacana otomatis turun baris (wrap) dengan nyaman di layar HP.
+  - Memperketat proteksi word-wrap serta scroll horizontal mandiri untuk tabel/rumus panjang di WebView soal CBT agar tampilan tetap rapi dan mudah dibaca.
 • Perbaikan Simbol, Rumus, Gambar Inline & Anti-Dark Mode CBT:
   - Rumus LaTeX & simbol bertingkat (pecahan, akar, subskrip/superskrip karakter khusus seperti x_y & tanda minus) kini dirender akurat tanpa hilang.
   - Gambar rumus inline di dalam kalimat soal tetap tampil menyatu di posisi aslinya (tidak terpotong/pindah ke bawah), dengan latar putih solid agar PNG transparan tetap tajam meski HP memakai Dark Mode.

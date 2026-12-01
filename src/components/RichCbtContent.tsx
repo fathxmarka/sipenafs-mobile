@@ -101,8 +101,22 @@ export default function RichCbtContent({
       font-family: -apple-system, BlinkMacSystemFont, "Roboto", "Noto Sans Arabic", "Noto Sans CJK SC", "Noto Sans", sans-serif;
       font-size: ${fontSize}px;
       line-height: 1.7;
-      overflow-x: auto;
+      overflow-x: hidden;
+      max-width: 100%;
       -webkit-text-size-adjust: 100%;
+    }
+    #cbt-root {
+      max-width: 100%;
+      white-space: normal !important;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
+      word-break: normal;
+    }
+    #cbt-root *:not(math):not(math *):not(.katex):not(.katex *):not(pre) {
+      max-width: 100%;
+      white-space: normal !important;
+      overflow-wrap: break-word;
+      word-wrap: break-word;
     }
     [style*="color: black"],
     [style*="color:black"],
@@ -123,7 +137,10 @@ export default function RichCbtContent({
     p { margin: 0 0 6px 0; }
     p:last-child { margin-bottom: 0; }
     table {
+      display: block;
       width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
       border-collapse: collapse;
       margin: 6px 0;
       font-size: ${Math.max(12, fontSize - 1)}px;
