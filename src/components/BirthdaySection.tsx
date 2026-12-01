@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,9 +10,11 @@ import {
   TextInput,
   ActivityIndicator,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Image,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as SecureStore from 'expo-secure-store';
 import axios from 'axios';
@@ -44,6 +46,7 @@ const QUICK_WISH_TEMPLATES = [
 ];
 
 export default function BirthdaySection({ apiUrl, refreshKey = 0, onToast }: BirthdaySectionProps) {
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
   const [myBirthday, setMyBirthday] = useState<any>(null);
   const [celebrants, setCelebrants] = useState<any[]>([]);
@@ -58,6 +61,40 @@ export default function BirthdaySection({ apiUrl, refreshKey = 0, onToast }: Bir
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState('');
   const [reaction, setReaction] = useState('🎂');
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [backdropHeight, setBackdropHeight] = useState(0);
+  const baseBackdropHeightRef = useRef(0);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setKeyboardHeight(e?.endCoordinates?.height || 280);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!modalVisible) {
+      setKeyboardHeight(0);
+      setBackdropHeight(0);
+      baseBackdropHeightRef.current = 0;
+    }
+  }, [modalVisible]);
+
+  const didOsShrinkModal =
+    keyboardHeight > 0 &&
+    baseBackdropHeightRef.current > 0 &&
+    backdropHeight > 0 &&
+    baseBackdropHeightRef.current - backdropHeight > keyboardHeight * 0.4;
+  const androidManualKeyboardPadding =
+    Platform.OS === 'android' && keyboardHeight > 0 && !didOsShrinkModal ? keyboardHeight : 0;
 
   const fetchTodayBirthdays = useCallback(async () => {
     if (!apiUrl) {
@@ -400,24 +437,54 @@ export default function BirthdaySection({ apiUrl, refreshKey = 0, onToast }: Bir
         visible={modalVisible}
         animationType="slide"
         transparent
+        statusBarTranslucent
         onRequestClose={() => setModalVisible(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          onLayout={(ev) => {
+            const h = ev.nativeEvent.layout.height;
+            setBackdropHeight(h);
+            if (keyboardHeight === 0 && h > baseBackdropHeightRef.current) {
+              baseBackdropHeightRef.current = h;
+            }
+          }}
+          style={[
+            styles.modalBackdrop,
+            {
+              paddingTop: Math.max(insets.top, 20) + 12,
+              paddingBottom: androidManualKeyboardPadding,
+            },
+          ]}
         >
-          <View style={styles.modalSheet}>
+          <View
+            style={[
+              styles.modalSheet,
+              {
+                maxHeight: keyboardHeight > 0 ? '100%' : '88%',
+                paddingBottom:
+                  keyboardHeight > 0 ? 12 : Math.max(insets.bottom, 16) + 18,
+              },
+            ]}
+          >
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>🎂 Ucapan & Doa Ulang Tahun</Text>
-              <TouchableOpacity onPress={() => setModalVisible(false)} style={styles.closeBtn}>
+              <TouchableOpacity
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setModalVisible(false);
+                }}
+                style={styles.closeBtn}
+              >
                 <Ionicons name="close" size={20} color="#475569" />
               </TouchableOpacity>
             </View>
 
             {/* SWITCHER KETIKA > 1 ORANG BERULANG TAHUN */}
-            {allTargets.length > 1 && (
+            {allTargets.length > 1 && keyboardHeight === 0 && (
               <ScrollView
                 horizontal
+                keyboardShouldPersistTaps="handled"
                 showsHorizontalScrollIndicator={false}
                 style={{ maxHeight: 42, marginBottom: 10 }}
                 contentContainerStyle={{ gap: 8, alignItems: 'center' }}
@@ -445,11 +512,13 @@ export default function BirthdaySection({ apiUrl, refreshKey = 0, onToast }: Bir
 
             {/* PROFIL TARGET */}
             {activeTarget && (
-              <View style={styles.modalProfileBox}>
-                {renderAvatar(activeTarget.photo, activeTarget.name, 46)}
+              <View style={[styles.modalProfileBox, keyboardHeight > 0 && { padding: 8, marginBottom: 6 }]}>
+                {renderAvatar(activeTarget.photo, activeTarget.name, keyboardHeight > 0 ? 34 : 46)}
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.modalProfileName}>{activeTarget.name}</Text>
-                  <Text style={styles.modalProfileSub}>
+                  <Text style={[styles.modalProfileName, keyboardHeight > 0 && { fontSize: 13.5 }]} numberOfLines={1}>
+                    {activeTarget.name}
+                  </Text>
+                  <Text style={[styles.modalProfileSub, keyboardHeight > 0 && { fontSize: 11 }]} numberOfLines={1}>
                     {activeTarget.subtitle} • {wishes.length} Ucapan & Doa
                   </Text>
                 </View>
@@ -457,7 +526,14 @@ export default function BirthdaySection({ apiUrl, refreshKey = 0, onToast }: Bir
             )}
 
             {/* DAFTAR UCAPAN (TIM SIPENAFS OTOMATIS #1) */}
-            <ScrollView style={styles.wishesScroll} contentContainerStyle={{ gap: 10, paddingBottom: 10 }}>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              style={[
+                styles.wishesScroll,
+                keyboardHeight > 0 && { maxHeight: 130, marginBottom: 6 },
+              ]}
+              contentContainerStyle={{ gap: 10, paddingBottom: 10 }}
+            >
               {wishesLoading ? (
                 <ActivityIndicator size="small" color="#0D9488" style={{ marginVertical: 20 }} />
               ) : wishes.length === 0 ? (
@@ -534,6 +610,7 @@ export default function BirthdaySection({ apiUrl, refreshKey = 0, onToast }: Bir
               <View style={styles.composerBox}>
                 <ScrollView
                   horizontal
+                  keyboardShouldPersistTaps="handled"
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={{ gap: 6, paddingBottom: 8 }}
                 >
@@ -553,6 +630,7 @@ export default function BirthdaySection({ apiUrl, refreshKey = 0, onToast }: Bir
 
                 <ScrollView
                   horizontal
+                  keyboardShouldPersistTaps="handled"
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={{ gap: 6, paddingBottom: 8 }}
                 >
@@ -819,7 +897,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 16,
     maxHeight: '88%',
   },
   modalHeader: {
@@ -885,6 +964,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   wishesScroll: {
+    flexShrink: 1,
     maxHeight: 280,
     marginBottom: 10,
   },

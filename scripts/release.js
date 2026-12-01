@@ -67,6 +67,9 @@ Tautan Permanen Versi Terbaru:
 - Khusus 64-Bit: https://github.com/${GITHUB_REPO}/releases/latest/download/sipenafs-mobile-64bit.apk
 
 Apa yang Baru di Versi ${version}:
+• Perbaikan Form Ketik Ucapan Ulang Tahun (Safe-Area & Anti-Tertutup Keypad Android):
+  - Menambahkan safe-area bottom padding agar form ketik dan tombol kirim tidak tertutup frame/navigation bar HP Android.
+  - Penyesuaian ketinggian modal otomatis saat keypad muncul agar kolom ketik selalu terlihat jelas di atas keyboard.
 • Notifikasi & Ucapan Ulang Tahun (Guru & Siswa):
   - Menampilkan notifikasi ulang tahun harian untuk Guru/Staf dan Siswa langsung di Dashboard Utama (mendukung banyak orang berulang tahun di hari yang sama secara ringkas dengan filter Semua/Guru/Siswa).
   - Tim SIPENAFS otomatis mengirim ucapan & doa-doa terbaik pertama (#1) kepada yang berulang tahun serta muncul di tab Notifikasi.
