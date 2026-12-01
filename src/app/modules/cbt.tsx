@@ -347,6 +347,7 @@ export default function CbtScreen() {
   );
   const lockWaitMinutes = activeStudentExam ? Math.max(1, Math.ceil(timeLeftSeconds / 60) - (activeStudentExam.min_time_before_submit || 0)) : 0;
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
+  const isSubmittingExamRef = useRef(false);
   const [isWaitingSubmit, setIsWaitingSubmit] = useState(false);
   const [isEnteringStandby, setIsEnteringStandby] = useState(false);
   const isWaitingSubmitRef = useRef(false);
@@ -358,6 +359,19 @@ export default function CbtScreen() {
   const [pendingExamToStart, setPendingExamToStart] = useState<Exam | null>(null);
   const [isNavDrawerOpen, setIsNavDrawerOpen] = useState(false);
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
+  const [imageZoomScale, setImageZoomScale] = useState(1);
+  const [cbtZoomScale, setCbtZoomScale] = useState(1);
+  const openZoomImage = (uri: string | null) => {
+    setImageZoomScale(1);
+    setZoomImageUrl(uri);
+  };
+  const [autoResetCountdown, setAutoResetCountdown] = useState<{
+    examId: string;
+    resetAt: string;
+    attempt: number;
+    maxAttempts: number;
+  } | null>(null);
+  const [countdownNowMs, setCountdownNowMs] = useState(() => Date.now());
   const essaySelectionRef = useRef<{ start: number; end: number } | null>(null);
   const lastEssayQuestionIdRef = useRef<string | null>(null);
   const [examResultSummary, setExamResultSummary] = useState<any | null>(null);
@@ -2116,8 +2130,9 @@ Format JSON array murni tanpa pembuka/penutup markdown:
       } catch {}
 
       // Kunci jawaban secara diam-diam di backend (persis Web ExamPanel!)
+      let autoResetData: any = null;
       if (token && apiUrl) {
-        await axios.post(
+        const submitResp = await axios.post(
           `${apiUrl}/api/exams/${targetExam.id}/submit`,
           {
             student_id: studentId,
@@ -2128,7 +2143,8 @@ Format JSON array murni tanpa pembuka/penutup markdown:
             is_permanent: isPermanent,
           },
           { headers: { Authorization: `Bearer ${token}` } }
-        ).catch(() => {});
+        ).catch(() => null);
+        autoResetData = submitResp?.data?.auto_reset || null;
 
         await axios.post(
           `${apiUrl}/api/exams/${targetExam.id}/proctor-logs`,
@@ -2141,13 +2157,30 @@ Format JSON array murni tanpa pembuka/penutup markdown:
         ).catch(() => {});
       }
 
+      if (autoResetData?.scheduled && autoResetData?.reset_at && !isPermanent) {
+        setAutoResetCountdown({
+          examId: String(targetExam.id),
+          resetAt: autoResetData.reset_at,
+          attempt: Number(autoResetData.attempt) || 1,
+          maxAttempts: Number(autoResetData.max_attempts) || 2,
+        });
+        setCountdownNowMs(Date.now());
+      } else {
+        setAutoResetCountdown(null);
+      }
+
       let modalTitle = 'Akses Ujian Terkunci!';
       let modalMessage = '';
-      if (nextCount < maxWarnings) {
-        modalMessage = `${reasonMessage} (Pelanggaran ${nextCount}/${maxWarnings}).\n\nUjian dihentikan paksa dan dikunci otomatis. Anda WAJIB melapor ke Pengawas untuk meminta Reset Akses.`;
-      } else {
+      if (isPermanent) {
         modalTitle = 'BLOKIR PERMANEN!';
         modalMessage = `${reasonMessage} (Pelanggaran ${nextCount}/${maxWarnings}).\n\nUjian Anda dihentikan permanen dan dikumpulkan paksa. Anda tidak dapat mengikuti ujian ini lagi.`;
+      } else if (autoResetData?.scheduled) {
+        const sec = Math.max(1, Number(autoResetData.countdown_seconds) || 10);
+        modalMessage = `${reasonMessage} (Pelanggaran ${nextCount}/${maxWarnings}).\n\nAuto-reset ke-${autoResetData.attempt}/${autoResetData.max_attempts} aktif dan akan membuka kunci otomatis dalam ${sec} detik.`;
+      } else if (autoResetData?.enabled && autoResetData?.reason === 'MAX_REACHED') {
+        modalMessage = `${reasonMessage} (Pelanggaran ${nextCount}/${maxWarnings}).\n\nKuota auto-reset (${autoResetData.attempt}/${autoResetData.max_attempts}x) sudah habis. Pelanggaran ini WAJIB di-reset manual oleh Pengawas/Petugas.`;
+      } else {
+        modalMessage = `${reasonMessage} (Pelanggaran ${nextCount}/${maxWarnings}).\n\nUjian dihentikan paksa dan dikunci otomatis. Anda WAJIB melapor ke Pengawas untuk meminta Reset Akses.`;
       }
 
       setLockedModalInfo({
@@ -2184,21 +2217,45 @@ Format JSON array murni tanpa pembuka/penutup markdown:
     });
 
     socket.on('notification', async (data: any) => {
-      if (data?.type === 'EXAM_RESET') {
+      if (data?.type === 'EXAM_AUTO_RESET_COUNTDOWN' && data?.exam_id && data?.reset_at) {
+        setAutoResetCountdown({
+          examId: String(data.exam_id),
+          resetAt: String(data.reset_at),
+          attempt: Number(data.attempt) || 1,
+          maxAttempts: Number(data.max_attempts) || 2,
+        });
+        setCountdownNowMs(Date.now());
+      } else if (data?.type === 'EXAM_RESET') {
         const studentId = user?.student_id || user?.id;
         const resetExamId = data?.exam_id ? String(data.exam_id) : null;
         if (studentId && resetExamId) {
+          await AsyncStorage.removeItem(`sipena_violations_v6_${resetExamId}_${studentId}`).catch(() => {});
           await AsyncStorage.removeItem(`sipena_locked_v6_${resetExamId}_${studentId}`).catch(() => {});
           await AsyncStorage.removeItem(`sipena_active_exam_session_${studentId}`).catch(() => {});
         }
         try {
           FaceProctorNative?.stopWarningAlarm();
         } catch {}
+        setAutoResetCountdown(null);
         setLockedModalInfo(null);
-        showToast('Akses ujian dibuka oleh Pengawas! Anda dapat langsung melanjutkan ujian.', 'success');
+        showToast('Akses ujian dibuka oleh Pengawas/Sistem! Anda dapat langsung melanjutkan ujian.', 'success');
         fetchStudentExamsList();
       }
     });
+
+    // Ticker 1 detik untuk live countdown auto-reset pelanggaran
+    let countdownTicker: any = null;
+    if (autoResetCountdown) {
+      countdownTicker = setInterval(() => {
+        const nowMs = Date.now();
+        setCountdownNowMs(nowMs);
+        const targetMs = new Date(autoResetCountdown.resetAt).getTime();
+        if (targetMs > 0 && nowMs >= targetMs + 1500) {
+          setAutoResetCountdown(null);
+          fetchStudentExamsList();
+        }
+      }, 1000);
+    }
 
     // Safety net khusus siswa terkunci (mengantisipasi PM2 multi-worker cluster agar tetap auto-unlock <= 4 detik)
     let fallbackInterval: any = null;
@@ -2212,9 +2269,10 @@ Format JSON array murni tanpa pembuka/penutup markdown:
       try {
         socket.disconnect();
       } catch {}
+      if (countdownTicker) clearInterval(countdownTicker);
       if (fallbackInterval) clearInterval(fallbackInterval);
     };
-  }, [role, token, apiUrl, isStudentExamModalOpen, lockedModalInfo?.visible, lockedModalInfo?.isPermanent, hasLockedStudentExam]);
+  }, [role, token, apiUrl, isStudentExamModalOpen, lockedModalInfo?.visible, lockedModalInfo?.isPermanent, hasLockedStudentExam, autoResetCountdown]);
 
   // Timer countdown hook for student
   useEffect(() => {
@@ -2893,7 +2951,8 @@ Format JSON array murni tanpa pembuka/penutup markdown:
   };
 
   const finalizeSubmitExam = async () => {
-    if (!activeStudentExam || isSubmittingExam) return;
+    if (!activeStudentExam || isSubmittingExamRef.current) return;
+    isSubmittingExamRef.current = true;
     setIsSubmittingExam(true);
 
     try {
@@ -2965,6 +3024,7 @@ Format JSON array murni tanpa pembuka/penutup markdown:
     } catch (err: any) {
       showToast('Gagal submit ujian: ' + (err.response?.data?.message || err.message), 'error');
     } finally {
+      isSubmittingExamRef.current = false;
       setIsSubmittingExam(false);
     }
   };
@@ -3370,19 +3430,44 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                             </Text>
                           </View>
                         </View>
-                      ) : isViolationLocked ? (
-                        <View style={{ backgroundColor: '#FFF7ED', borderColor: '#FDBA74', borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center' }}>
-                          <Ionicons name="lock-closed" size={20} color="#EA580C" style={{ marginRight: 8 }} />
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ color: '#9A3412', fontWeight: '800', fontSize: 13 }}>
-                              AKSES TERKUNCI ({studentResult?.status})
-                            </Text>
-                            <Text style={{ color: '#C2410C', fontSize: 11, marginTop: 2 }}>
-                              Wajib lapor ke Pengawas untuk Reset Akses. Tombol ujian akan terbuka otomatis begitu Pengawas membuka kunci.
-                            </Text>
+                      ) : isViolationLocked ? (() => {
+                        const activeCd = autoResetCountdown && String(autoResetCountdown.examId) === String(exam.id)
+                          ? autoResetCountdown
+                          : null;
+                        const remSec = activeCd
+                          ? Math.max(0, Math.ceil((new Date(activeCd.resetAt).getTime() - countdownNowMs) / 1000))
+                          : 0;
+                        if (activeCd) {
+                          return (
+                            <View style={{ backgroundColor: '#EFF6FF', borderColor: '#93C5FD', borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center' }}>
+                              <Ionicons name="time-outline" size={20} color="#1D4ED8" style={{ marginRight: 8 }} />
+                              <View style={{ flex: 1 }}>
+                                <Text style={{ color: '#1D4ED8', fontWeight: '800', fontSize: 13 }}>
+                                  ⏱️ AUTO-RESET KE-{activeCd.attempt}/{activeCd.maxAttempts}
+                                </Text>
+                                <Text style={{ color: '#1E40AF', fontSize: 11.5, fontWeight: '600', marginTop: 2 }}>
+                                  {remSec > 0
+                                    ? `Akses ujian dibuka otomatis dalam ${remSec} detik...`
+                                    : 'Membuka akses ujian...'}
+                                </Text>
+                              </View>
+                            </View>
+                          );
+                        }
+                        return (
+                          <View style={{ backgroundColor: '#FFF7ED', borderColor: '#FDBA74', borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center' }}>
+                            <Ionicons name="lock-closed" size={20} color="#EA580C" style={{ marginRight: 8 }} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: '#9A3412', fontWeight: '800', fontSize: 13 }}>
+                                AKSES TERKUNCI ({studentResult?.status})
+                              </Text>
+                              <Text style={{ color: '#C2410C', fontSize: 11, marginTop: 2 }}>
+                                Wajib lapor ke Pengawas untuk Reset Akses. Tombol ujian akan terbuka otomatis begitu Pengawas membuka kunci.
+                              </Text>
+                            </View>
                           </View>
-                        </View>
-                      ) : isFinished ? (
+                        );
+                      })() : isFinished ? (
                         <View style={styles.studentCompletedRow}>
                           <View style={styles.scorePill}>
                             <Ionicons name="trophy" size={16} color="#F59E0B" />
@@ -6196,6 +6281,17 @@ Format JSON array murni tanpa pembuka/penutup markdown:
             <Text style={styles.lockModalTitle}>{lockedModalInfo?.title || 'Akses Ujian Terkunci!'}</Text>
             <Text style={styles.lockModalMessage}>{lockedModalInfo?.message}</Text>
 
+            {!lockedModalInfo?.isPermanent && autoResetCountdown && String(autoResetCountdown.examId) === String(lockedModalInfo?.examId || '') && (() => {
+              const remSec = Math.max(0, Math.ceil((new Date(autoResetCountdown.resetAt).getTime() - countdownNowMs) / 1000));
+              return (
+                <View style={{ width: '100%', backgroundColor: '#EFF6FF', borderColor: '#93C5FD', borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 14, alignItems: 'center' }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#1D4ED8' }}>
+                    ⏱️ Auto-Reset ke-{autoResetCountdown.attempt}/{autoResetCountdown.maxAttempts} dalam {remSec > 0 ? `${remSec} detik` : 'proses...'}
+                  </Text>
+                </View>
+              );
+            })()}
+
             <TouchableOpacity
               style={[
                 styles.lockModalBtn,
@@ -6468,6 +6564,35 @@ Format JSON array murni tanpa pembuka/penutup markdown:
 
           {/* Question & Content Area */}
           <ScrollView contentContainerStyle={styles.arenaContentScroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="always">
+            {/* Toolbar Zoom Ukuran Soal & Rumus (aman, in-activity, bukan pelanggaran) */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FFFFFF', borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 12, paddingVertical: 8, marginBottom: 12 }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#475569' }}>
+                🔍 Ukuran Soal ({Math.round(cbtZoomScale * 100)}%)
+              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <TouchableOpacity
+                  onPress={() => setCbtZoomScale((s) => Math.max(0.85, Number((s - 0.15).toFixed(2))))}
+                  disabled={cbtZoomScale <= 0.85}
+                  style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: cbtZoomScale <= 0.85 ? '#F1F5F9' : '#FFFFFF' }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: cbtZoomScale <= 0.85 ? '#94A3B8' : '#334155' }}>A-</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setCbtZoomScale(1)}
+                  style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7, borderWidth: 1, borderColor: cbtZoomScale === 1 ? '#93C5FD' : '#CBD5E1', backgroundColor: cbtZoomScale === 1 ? '#EFF6FF' : '#FFFFFF' }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: cbtZoomScale === 1 ? '#1D4ED8' : '#334155' }}>100%</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setCbtZoomScale((s) => Math.min(1.45, Number((s + 0.15).toFixed(2))))}
+                  disabled={cbtZoomScale >= 1.45}
+                  style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: cbtZoomScale >= 1.45 ? '#F1F5F9' : '#FFFFFF' }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: cbtZoomScale >= 1.45 ? '#94A3B8' : '#334155' }}>A+</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
             {/* If Current Question has Passage / Soal Cerita */}
             {currentPassage && (
               <View style={styles.passageCard}>
@@ -6480,11 +6605,11 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                 <RichCbtContent
                   content={currentPassage.content}
                   apiUrl={apiUrl}
-                  fontSize={13}
+                  fontSize={Math.round(13 * cbtZoomScale)}
                   textColor="#1E293B"
                   textStyle={styles.passageCardContent}
                   imageHeight={190}
-                  onZoomImage={(uri) => setZoomImageUrl(uri)}
+                  onZoomImage={(uri) => openZoomImage(uri)}
                 />
               </View>
             )}
@@ -6521,11 +6646,11 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                 content={currentQuestion?.text}
                 extraImageUrl={currentQuestion?.image_url}
                 apiUrl={apiUrl}
-                fontSize={15}
+                fontSize={Math.round(15 * cbtZoomScale)}
                 textColor="#0F172A"
                 textStyle={styles.arenaQuestionText}
                 imageHeight={200}
-                onZoomImage={(uri) => setZoomImageUrl(uri)}
+                onZoomImage={(uri) => openZoomImage(uri)}
               />
             </View>
 
@@ -6561,12 +6686,12 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                         <RichCbtContent
                           content={String(val)}
                           apiUrl={apiUrl}
-                          fontSize={13}
+                          fontSize={Math.round(13 * cbtZoomScale)}
                           textColor={isSelected ? '#312E81' : '#334155'}
                           textStyle={[styles.arenaOptionText, isSelected && { color: '#312E81', fontWeight: '700' }]}
                           imageHeight={140}
                           nonInteractiveWebView={true}
-                          onZoomImage={(uri) => setZoomImageUrl(uri)}
+                          onZoomImage={(uri) => openZoomImage(uri)}
                         />
                       </View>
                     </TouchableOpacity>
@@ -6597,12 +6722,12 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                         <RichCbtContent
                           content={String(val)}
                           apiUrl={apiUrl}
-                          fontSize={13}
+                          fontSize={Math.round(13 * cbtZoomScale)}
                           textColor={isSelected ? '#0369A1' : '#334155'}
                           textStyle={[styles.arenaOptionText, isSelected && styles.arenaOptionTextSelected]}
                           imageHeight={140}
                           nonInteractiveWebView={true}
-                          onZoomImage={(uri) => setZoomImageUrl(uri)}
+                          onZoomImage={(uri) => openZoomImage(uri)}
                         />
                       </View>
                     </TouchableOpacity>
@@ -6990,36 +7115,86 @@ Format JSON array murni tanpa pembuka/penutup markdown:
                   backgroundColor: 'rgba(15, 23, 42, 0.94)',
                   zIndex: 10000,
                   elevation: 100,
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                  padding: 16,
                 },
               ]}
             >
-              <TouchableOpacity
-                onPress={() => setZoomImageUrl(null)}
+              <View
                 style={{
-                  position: 'absolute',
-                  top: insets.top + 14,
-                  right: 16,
-                  zIndex: 10001,
+                  paddingTop: insets.top + 10,
+                  paddingBottom: 10,
+                  paddingHorizontal: 14,
+                  backgroundColor: '#1E293B',
                   flexDirection: 'row',
                   alignItems: 'center',
-                  gap: 6,
-                  backgroundColor: 'rgba(255,255,255,0.18)',
-                  paddingHorizontal: 12,
-                  paddingVertical: 8,
-                  borderRadius: 20,
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
                 }}
               >
-                <Ionicons name="close" size={20} color="#FFFFFF" />
-                <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>Tutup</Text>
-              </TouchableOpacity>
-              <Image
-                source={{ uri: zoomImageUrl! }}
-                style={{ width: '100%', height: '78%' }}
-                resizeMode="contain"
-              />
+                <Text style={{ color: '#F8FAFC', fontWeight: '800', fontSize: 13 }}>
+                  🖼️ Perbesar Gambar ({Math.round(imageZoomScale * 100)}%)
+                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => setImageZoomScale((s) => Math.max(1, Number((s - 0.5).toFixed(2))))}
+                    disabled={imageZoomScale <= 1}
+                    style={{ backgroundColor: '#334155', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, opacity: imageZoomScale <= 1 ? 0.45 : 1 }}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>-</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setImageZoomScale(1)}
+                    style={{ backgroundColor: '#334155', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>100%</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setImageZoomScale((s) => Math.min(2.5, Number((s + 0.5).toFixed(2))))}
+                    disabled={imageZoomScale >= 2.5}
+                    style={{ backgroundColor: '#2563EB', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, opacity: imageZoomScale >= 2.5 ? 0.45 : 1 }}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>+</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => openZoomImage(null)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                      backgroundColor: '#EF4444',
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 8,
+                    }}
+                  >
+                    <Ionicons name="close" size={16} color="#FFFFFF" />
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>Tutup</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 16 }}
+                showsVerticalScrollIndicator={true}
+              >
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={true}
+                  contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center' }}
+                >
+                  <View style={{ backgroundColor: '#FFFFFF', padding: 10, borderRadius: 12 }}>
+                    <Image
+                      source={{ uri: zoomImageUrl! }}
+                      style={{
+                        width: Math.round((SCREEN_WIDTH - 52) * imageZoomScale),
+                        height: Math.round((SCREEN_HEIGHT * 0.68) * imageZoomScale),
+                      }}
+                      resizeMode="contain"
+                    />
+                  </View>
+                </ScrollView>
+              </ScrollView>
             </View>
           )}
         </View>

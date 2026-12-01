@@ -67,6 +67,14 @@ Tautan Permanen Versi Terbaru:
 - Khusus 64-Bit: https://github.com/${GITHUB_REPO}/releases/latest/download/sipenafs-mobile-64bit.apk
 
 Apa yang Baru di Versi ${version}:
+• Perbaikan Simbol, Rumus, Gambar Inline & Anti-Dark Mode CBT:
+  - Rumus LaTeX & simbol bertingkat (pecahan, akar, subskrip/superskrip karakter khusus seperti x_y & tanda minus) kini dirender akurat tanpa hilang.
+  - Gambar rumus inline di dalam kalimat soal tetap tampil menyatu di posisi aslinya (tidak terpotong/pindah ke bawah), dengan latar putih solid agar PNG transparan tetap tajam meski HP memakai Dark Mode.
+  - Normalisasi URL gambar via proxy media aman serta dukungan ketuk gambar inline di soal untuk memperbesar.
+• Zoom Soal & Gambar Anti-Pelanggaran:
+  - Kontrol ukuran soal & rumus (A- / 100% / A+) langsung di ruang ujian dan Zoom Gambar hingga 250% dengan pan/scroll di dalam aplikasi tanpa memicu pelanggaran.
+• Countdown Auto-Reset Pelanggaran Real-Time via Socket.IO:
+  - Jika sekolah mengaktifkan Auto-Reset di Profil, siswa terkunci melihat hitung mundur otomatis 10 detik dan akses terbuka otomatis tanpa menunggu manual saat masih dalam kuota.
 • Mode Menunggu Submit (Selesai Lebih Awal Tanpa Pelanggaran CBT):
   - Siswa yang menyelesaikan ujian lebih awal sebelum batas waktu minimal kini dapat mengunci jawabannya secara permanen (tombol "Selesai & Tunggu") agar soal tertutup.
   - Kamera AI Proctoring, alarm suara, FLAG_SECURE, dan seluruh deteksi pelanggaran (pindah layar, floating window, split screen, force close) otomatis DIMATIKAN setelah masuk Mode Menunggu Kirim, sehingga aman meletakkan HP di meja sampai jawaban terkirim otomatis.

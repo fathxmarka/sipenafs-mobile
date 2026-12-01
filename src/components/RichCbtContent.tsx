@@ -16,7 +16,8 @@ import {
   hasArabicScript,
   hasCjkScript,
   hasComplexCbtHtmlOrMath,
-  extractCbtImages,
+  extractBlockCbtImages,
+  stripBlockCbtImages,
   resolveCbtMediaUrl,
   renderCbtHtmlWithKatex,
 } from '../utils/cbtFormatter';
@@ -55,22 +56,16 @@ export default function RichCbtContent({
       const resolvedExtra = resolveCbtMediaUrl(extraImageUrl, apiUrl);
       if (resolvedExtra) list.push(resolvedExtra);
     }
-    const inlineImgs = extractCbtImages(content, apiUrl);
-    inlineImgs.forEach((url) => {
+    const blockImgs = extractBlockCbtImages(content, apiUrl);
+    blockImgs.forEach((url) => {
       if (!list.includes(url)) list.push(url);
     });
     return list;
   }, [content, extraImageUrl, apiUrl]);
 
-  // Bersihkan tag <img> dari konten teks agar gambar dirender konsisten lewat Native expo-image
-  const contentWithoutImages = useMemo(() => {
-    if (!content || typeof content !== 'string') return '';
-    const trimmed = content.trim();
-    if (/^(https?:\/\/|\/public\/|\/api\/public\/|data:image\/)/i.test(trimmed) && !trimmed.includes('<')) {
-      return '';
-    }
-    return content.replace(/<img\b[^>]*>/gi, '').trim();
-  }, [content]);
+  // Pertahankan <img> inline yang menyatu di tengah kalimat agar tetap berada di posisi semestinya (WebView),
+  // sementara gambar blok terpisah diekstrak ke expo-image untuk tampilan native + tombol Perbesar.
+  const contentWithoutImages = useMemo(() => stripBlockCbtImages(content), [content]);
 
   const useWebView = useMemo(
     () => hasComplexCbtHtmlOrMath(contentWithoutImages),
@@ -93,13 +88,14 @@ export default function RichCbtContent({
 <html>
 <head>
   <meta charset="utf-8" />
+  <meta name="color-scheme" content="light only" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <link rel="stylesheet" href="katex/katex.min.css" />
   <style>
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
+      color-scheme: light only;
       background: transparent;
       color: ${textColor};
       font-family: -apple-system, BlinkMacSystemFont, "Roboto", "Noto Sans Arabic", "Noto Sans CJK SC", "Noto Sans", sans-serif;
@@ -107,6 +103,22 @@ export default function RichCbtContent({
       line-height: 1.7;
       overflow-x: auto;
       -webkit-text-size-adjust: 100%;
+    }
+    [style*="color: black"],
+    [style*="color:black"],
+    [style*="color: #000"],
+    [style*="color:#000"],
+    [style*="color: rgb(0, 0, 0)"] {
+      color: ${textColor} !important;
+    }
+    img {
+      max-width: 100%;
+      height: auto;
+      vertical-align: middle;
+      background-color: #ffffff;
+      padding: 2px 3px;
+      border-radius: 4px;
+      margin: 2px;
     }
     p { margin: 0 0 6px 0; }
     p:last-child { margin-bottom: 0; }
@@ -122,8 +134,8 @@ export default function RichCbtContent({
       text-align: left;
     }
     th { background: #F1F5F9; font-weight: 700; }
-    .katex { font-size: 1.08em; }
-    .katex-display { margin: 6px 0; overflow-x: auto; overflow-y: hidden; }
+    math { font-size: 1.08em; }
+    .katex-display { display: block; text-align: center; margin: 6px 0; overflow-x: auto; overflow-y: hidden; }
   </style>
 </head>
 <body dir="${dirAttr}">
@@ -146,6 +158,12 @@ export default function RichCbtContent({
         var ro = new ResizeObserver(sendHeight);
         ro.observe(document.body);
       }
+      document.addEventListener('click', function(ev) {
+        var el = ev.target;
+        if (el && el.tagName === 'IMG' && el.src && window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'zoomImage', url: el.src }));
+        }
+      });
       sendHeight();
     })();
   </script>
@@ -183,6 +201,8 @@ export default function RichCbtContent({
                 const payload = JSON.parse(event.nativeEvent.data);
                 if (payload?.type === 'height' && Number(payload.height) > 10) {
                   setWebHeight(Math.min(1800, Number(payload.height)));
+                } else if (payload?.type === 'zoomImage' && payload.url && onZoomImage) {
+                  onZoomImage(String(payload.url));
                 }
               } catch {}
             }}
@@ -233,7 +253,7 @@ export default function RichCbtContent({
                   borderRadius: 8,
                   borderWidth: 1,
                   borderColor: '#E2E8F0',
-                  backgroundColor: '#F8FAFC',
+                  backgroundColor: '#FFFFFF',
                   overflow: 'hidden',
                   position: 'relative',
                 }}

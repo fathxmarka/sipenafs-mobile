@@ -9,7 +9,7 @@ import katex from 'katex';
 const SUPERSCRIPTS: { [key: string]: string } = {
   '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
   '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
-  '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾',
+  '+': '⁺', '-': '⁻', '–': '⁻', '−': '⁻', '=': '⁼', '(': '⁽', ')': '⁾',
   'a': 'ᵃ', 'b': 'ᵇ', 'c': 'ᶜ', 'd': 'ᵈ', 'e': 'ᵉ',
   'i': 'ⁱ', 'j': 'ʲ', 'k': 'ᵏ', 'm': 'ᵐ', 'n': 'ⁿ',
   'o': 'ᵒ', 'p': 'ᵖ', 'r': 'ʳ', 's': 'ˢ', 't': 'ᵗ',
@@ -19,7 +19,7 @@ const SUPERSCRIPTS: { [key: string]: string } = {
 const SUBSCRIPTS: { [key: string]: string } = {
   '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
   '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
-  '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
+  '+': '₊', '-': '₋', '–': '₋', '−': '₋', '=': '₌', '(': '₍', ')': '₎',
   'a': 'ₐ', 'e': 'ₑ', 'h': 'ₕ', 'i': 'ᵢ', 'j': 'ⱼ',
   'k': 'ₖ', 'l': 'ₗ', 'm': 'ₘ', 'n': 'ₙ', 'o': 'ₒ',
   'p': 'ₚ', 'r': 'ᵣ', 's': 'ₛ', 't': 'ₜ', 'u': 'ᵤ',
@@ -81,10 +81,77 @@ export function hasCjkScript(text: string | null | undefined): boolean {
   return /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/.test(text);
 }
 
+export function hasInlineCbtImages(raw: string | null | undefined): boolean {
+  if (!raw || typeof raw !== 'string' || !/<img\b/i.test(raw)) return false;
+  // Gambar berdiri sendiri di dalam <p><img></p> atau sesudah <br/> di akhir teks diekstrak ke expo-image;
+  // jika masih ada <img> bersebelahan langsung dengan teks dalam kalimat, pertahankan inline di WebView.
+  const withoutSoloBlocks = raw
+    .replace(/<\s*(?:p|div|span)[^>]*>\s*(?:<img\b[^>]*>\s*)+<\/\s*(?:p|div|span)\s*>/gi, ' ')
+    .replace(/(?:<br\s*\/?>|\n)+\s*(?:<img\b[^>]*>\s*)+(?=(?:\s*<\/(?:p|div)>|\s*$))/gi, ' ');
+  const plainText = withoutSoloBlocks
+    .replace(/<img\b[^>]*>/gi, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+  return /<img\b/i.test(withoutSoloBlocks) && plainText.length > 0;
+}
+
+export function extractBlockCbtImages(raw: string | null | undefined, apiUrl: string): string[] {
+  if (!raw || typeof raw !== 'string') return [];
+  if (!hasInlineCbtImages(raw)) {
+    return extractCbtImages(raw, apiUrl);
+  }
+  const blockMatches: string[] = [];
+  const soloBlockRegex = /<\s*(?:p|div|span)[^>]*>\s*(?:<img\b[^>]*>\s*)+<\/\s*(?:p|div|span)\s*>|(?:<br\s*\/?>|\n)+\s*(?:<img\b[^>]*>\s*)+(?=(?:\s*<\/(?:p|div)>|\s*$))/gi;
+  let m: RegExpExecArray | null;
+  while ((m = soloBlockRegex.exec(raw)) !== null) {
+    blockMatches.push(m[0]);
+  }
+  return blockMatches.length > 0 ? extractCbtImages(blockMatches.join('\n'), apiUrl) : [];
+}
+
+export function stripBlockCbtImages(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  if (!hasInlineCbtImages(raw)) {
+    const trimmed = raw.trim();
+    if (/^(https?:\/\/|\/public\/|\/api\/public\/|\/api\/media\?|data:image\/)/i.test(trimmed) && !trimmed.includes('<')) {
+      return '';
+    }
+    return raw.replace(/<img\b[^>]*>/gi, '').trim();
+  }
+  return raw
+    .replace(/<\s*(?:p|div|span)[^>]*>\s*(?:<img\b[^>]*>\s*)+<\/\s*(?:p|div|span)\s*>/gi, '')
+    .replace(/(?:<br\s*\/?>|\n)+\s*(?:<img\b[^>]*>\s*)+(?=(?:\s*<\/(?:p|div)>|\s*$))/gi, '')
+    .trim();
+}
+
 export function hasComplexCbtHtmlOrMath(raw: string | null | undefined): boolean {
   if (!raw || typeof raw !== 'string') return false;
+  if (hasInlineCbtImages(raw)) {
+    return true;
+  }
   if (/<table\b|<svg\b|class=["'][^"']*ql-formula|class=["'][^"']*katex/i.test(raw)) {
     return true;
+  }
+  // Jika ada <sub> / <sup> berisi karakter yang tidak punya padanan Unicode (misal subskrip 'y', huruf besar, dll),
+  // arahkan ke WebView agar <sub>/<sup> dirender akurat oleh HTML engine.
+  const subMatches = raw.match(/<sub\b[^>]*>([\s\S]*?)<\/sub>/gi);
+  if (subMatches) {
+    for (const tag of subMatches) {
+      const inner = tag.replace(/<[^>]*>/g, '').trim();
+      if ([...inner].some((ch) => !SUBSCRIPTS[ch] && ch.trim() !== '')) {
+        return true;
+      }
+    }
+  }
+  const supMatches = raw.match(/<sup\b[^>]*>([\s\S]*?)<\/sup>/gi);
+  if (supMatches) {
+    for (const tag of supMatches) {
+      const inner = tag.replace(/<[^>]*>/g, '').trim();
+      if ([...inner].some((ch) => !SUPERSCRIPTS[ch] && ch.trim() !== '')) {
+        return true;
+      }
+    }
   }
   if (/\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)/.test(raw)) {
     return true;
@@ -125,8 +192,25 @@ export function resolveCbtMediaUrl(src: string | null | undefined, apiUrl: strin
     return cleaned;
   }
 
-  if (cleaned.startsWith('/api/public/')) {
-    cleaned = cleaned.replace(/^\/api/, '');
+  let canonical = cleaned;
+  if (canonical.startsWith('/api/media?')) {
+    return base ? `${base}${canonical}` : canonical;
+  }
+  if (canonical.startsWith('/api/public/')) {
+    canonical = canonical.replace(/^\/api/, '');
+  } else if (canonical.startsWith('/api/uploads/')) {
+    canonical = '/public' + canonical.replace(/^\/api/, '');
+  } else if (canonical.startsWith('/uploads/')) {
+    canonical = '/public' + canonical;
+  } else if (canonical.startsWith('public/')) {
+    canonical = '/' + canonical;
+  } else if (canonical.startsWith('uploads/')) {
+    canonical = '/public/' + canonical;
+  }
+
+  if (canonical.startsWith('/public/')) {
+    const mediaPath = `/api/media?path=${encodeURIComponent(canonical)}`;
+    return base ? `${base}${mediaPath}` : mediaPath;
   }
 
   if (!base) return cleaned;
@@ -285,7 +369,7 @@ export function renderCbtHtmlWithKatex(content: string | null | undefined, apiUr
   processed = processed.replace(/<span[^>]*class=["'][^"']*ql-formula[^"']*["'][^>]*data-value="([^"]+)"[^>]*>.*?<\/span>/gi, (orig, tex) => {
     try {
       const decoded = tex.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
-      return katex.renderToString(decoded, { displayMode: false, throwOnError: false });
+      return katex.renderToString(decoded, { displayMode: false, throwOnError: false, output: 'mathml' });
     } catch {
       return orig;
     }
@@ -295,14 +379,14 @@ export function renderCbtHtmlWithKatex(content: string | null | undefined, apiUr
   processed = processed
     .replace(/\$\$([\s\S]*?)\$\$/g, (orig, tex) => {
       try {
-        return katex.renderToString(tex.trim(), { displayMode: true, throwOnError: false });
+        return katex.renderToString(tex.trim(), { displayMode: true, throwOnError: false, output: 'mathml' });
       } catch {
         return orig;
       }
     })
     .replace(/\\\[([\s\S]*?)\\\]/g, (orig, tex) => {
       try {
-        return katex.renderToString(tex.trim(), { displayMode: true, throwOnError: false });
+        return katex.renderToString(tex.trim(), { displayMode: true, throwOnError: false, output: 'mathml' });
       } catch {
         return orig;
       }
@@ -311,7 +395,7 @@ export function renderCbtHtmlWithKatex(content: string | null | undefined, apiUr
   // 3. Inline math \(...\)
   processed = processed.replace(/\\\(([\s\S]*?)\\\)/g, (orig, tex) => {
     try {
-      return katex.renderToString(tex.trim(), { displayMode: false, throwOnError: false });
+      return katex.renderToString(tex.trim(), { displayMode: false, throwOnError: false, output: 'mathml' });
     } catch {
       return orig;
     }
@@ -321,20 +405,20 @@ export function renderCbtHtmlWithKatex(content: string | null | undefined, apiUr
   processed = processed.replace(/(^|[^\\])\$([^\$\n]+?)\$/g, (orig, prefix, tex) => {
     if (/^\s*\d+([.,]\d+)?\s*$/.test(tex)) return orig;
     try {
-      return prefix + katex.renderToString(tex.trim(), { displayMode: false, throwOnError: false });
+      return prefix + katex.renderToString(tex.trim(), { displayMode: false, throwOnError: false, output: 'mathml' });
     } catch {
       return orig;
     }
   });
 
   // 5. Unwrapped LaTeX commands (\frac, \sqrt, \int, \sum)
-  if (!processed.includes('class="katex"')) {
+  if (!processed.includes('class="katex"') && !processed.includes('<math')) {
     processed = processed
       .replace(/(?:[0-9]*\s*)?\\(?:dfrac|frac)\{[^{}]+\}\{[^{}]+\}(?:\s*\\text\{[^{}]+\})?/g, (m) => {
-        try { return katex.renderToString(m.trim(), { displayMode: false, throwOnError: false }); } catch { return m; }
+        try { return katex.renderToString(m.trim(), { displayMode: false, throwOnError: false, output: 'mathml' }); } catch { return m; }
       })
       .replace(/(?:[0-9]*\s*)?\\sqrt(?:\[[^\]]*\])?\{[^{}]+\}(?:\s*\\text\{[^{}]+\})?/g, (m) => {
-        try { return katex.renderToString(m.trim(), { displayMode: false, throwOnError: false }); } catch { return m; }
+        try { return katex.renderToString(m.trim(), { displayMode: false, throwOnError: false, output: 'mathml' }); } catch { return m; }
       });
   }
 
