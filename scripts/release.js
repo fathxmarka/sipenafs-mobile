@@ -67,6 +67,9 @@ Tautan Permanen Versi Terbaru:
 - Khusus 64-Bit: https://github.com/${GITHUB_REPO}/releases/latest/download/sipenafs-mobile-64bit.apk
 
 Apa yang Baru di Versi ${version}:
+• Modul Program Magang / PKL Terpadu (Siswa, Pembimbing & Koordinator):
+  - Siswa peserta magang kini dapat melihat detail penempatan instansi/mitra, nama guru pembimbing sekolah & mitra, melakukan Absen Masuk/Pulang Magang berbasis GPS geofence lokasi mitra, serta mengisi Logbook/Jurnal Kegiatan Harian lengkap dengan foto dokumentasi kamera.
+  - Guru Pembimbing & Pengelola dapat memantau statistik penempatan aktif, rekap presensi GPS (termasuk indikator jarak meter dari lokasi mitra), menyetujui atau memberi catatan revisi jurnal harian, dan mencatat log kunjungan/monitoring lapangan langsung dari aplikasi Android.
 • Kanal Lapor Kejadian Aman & Anti-Perundungan (BK & TPPK - Tanpa QR):
   - Siswa kini bisa langsung melaporkan perundungan, pemalakan, cyberbullying, atau kejadian mendesak lewat tombol cepat "Lapor Kejadian / Perundungan" di Dashboard Siswa dan Tab Aduan Aman di Modul BK (tanpa perlu scan QR karena sudah login dengan akun siswa).
   - Mendukung pilihan peran pelapor (Korban / Saksi), tingkat urgensi (Standar / Darurat), lampiran foto bukti langsung dari kamera HP, dan saklar "Sembunyikan Identitas (Anonim)" secara default.

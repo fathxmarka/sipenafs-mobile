@@ -44,6 +44,7 @@ const MENU_ITEMS: Array<{
   { id: '14', title: 'Administrasi\nSurat', icon: 'document-text-outline', type: 'Ionicons', color: '#6366F1', bg: '#EEF2FF', route: '/modules/surat', allowedRoles: ['admin', 'tata usaha', 'kepala sekolah', 'wakil kepala sekolah', 'operator', 'guru'], active: true },
   { id: '15', title: 'Perangkat\nAjar AI', icon: 'sparkles-outline', type: 'Ionicons', color: '#0EA5E9', bg: '#F0F9FF', route: '/modules/perangkat-ai', allowedRoles: ['admin', 'guru', 'kepala sekolah', 'wakil kepala sekolah', 'kurikulum'], active: true },
   { id: '16', title: 'CBT &\nUjian Online', icon: 'desktop-outline', type: 'Ionicons', color: '#8B5CF6', bg: '#F5F3FF', route: '/modules/cbt', allowedRoles: ['admin', 'guru', 'siswa', 'kepala sekolah', 'operator'], active: true },
+  { id: '17', title: 'Program\nMagang', icon: 'briefcase-outline', type: 'Ionicons', color: '#0F766E', bg: '#F0FDFA', route: '/modules/magang', allowedRoles: ['admin', 'guru', 'tata usaha', 'kepala sekolah', 'wakil kepala sekolah', 'operator', 'siswa', 'student', 'orang tua', 'ortu'], active: true },
 ];
 
 export default function HomeScreen() {
