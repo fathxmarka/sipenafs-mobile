@@ -10,6 +10,7 @@ import * as SecureStore from 'expo-secure-store';
 import axios from 'axios';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { StudentFaceModal } from '../../components/StudentFaceModal';
+import { BkIncidentModal } from '../../components/BkIncidentModal';
 import { Toast, ToastType } from '../../components/ui/Toast';
 import BirthdaySection from '../../components/BirthdaySection';
 
@@ -76,6 +77,7 @@ export default function HomeScreen() {
   const [isStudentPjj, setIsStudentPjj] = useState(false);
   const [studentClassName, setStudentClassName] = useState<string>('');
   const [isStudentFaceModalOpen, setIsStudentFaceModalOpen] = useState(false);
+  const [isBkIncidentModalOpen, setIsBkIncidentModalOpen] = useState(false);
   const [studentModalMode, setStudentModalMode] = useState<'attendance' | 'register'>('attendance');
   const [studentAttAction, setStudentAttAction] = useState<'check-in' | 'check-out'>('check-in');
   const [schoolLocation, setSchoolLocation] = useState<any>(null);
@@ -964,6 +966,56 @@ export default function HomeScreen() {
                 </Text>
               </View>
             )}
+
+            {/* Banner Kanal Lapor Aman & Anti-Perundungan (BK) */}
+            <View
+              style={{
+                marginHorizontal: 16,
+                marginTop: 12,
+                padding: 14,
+                backgroundColor: '#FFF1F2',
+                borderRadius: 16,
+                borderWidth: 1.5,
+                borderColor: '#FECDD3',
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                  <Ionicons name="shield-checkmark" size={18} color="#E11D48" />
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#9F1239' }}>
+                    Kanal Lapor Aman & Anti-Perundungan
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => router.push('/modules/bk?tab=aduan' as any)}
+                  style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: '#FFE4E6' }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#BE123C' }}>Riwayat</Text>
+                </TouchableOpacity>
+              </View>
+              <Text style={{ fontSize: 12, color: '#881337', lineHeight: 17, marginBottom: 10 }}>
+                Mengalami atau melihat perundungan, pemalakan, atau kekerasan? Laporkan langsung ke Guru BK & TPPK (bisa anonim).
+              </Text>
+              <TouchableOpacity
+                onPress={() => setIsBkIncidentModalOpen(true)}
+                activeOpacity={0.85}
+                style={{
+                  backgroundColor: '#E11D48',
+                  borderRadius: 12,
+                  paddingVertical: 10,
+                  paddingHorizontal: 14,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                <Ionicons name="send" size={14} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
+                  Lapor Kejadian / Perundungan Sekarang
+                </Text>
+              </TouchableOpacity>
+            </View>
 
             {/* Banner Pendaftaran Wajah Siswa jika belum terdaftar */}
             {!isFaceRegistered && (
@@ -1951,6 +2003,18 @@ export default function HomeScreen() {
               type: 'success',
             });
           }
+        }}
+      />
+
+      <BkIncidentModal
+        visible={isBkIncidentModalOpen}
+        onClose={() => setIsBkIncidentModalOpen(false)}
+        onSuccess={(msg) => {
+          setToast({
+            visible: true,
+            message: msg,
+            type: 'success',
+          });
         }}
       />
 

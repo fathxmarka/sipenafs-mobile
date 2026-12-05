@@ -4,14 +4,37 @@ import {
   ActivityIndicator, RefreshControl, TextInput, Modal, Linking
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons, Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import Colors from '../../constants/Colors';
 import * as SecureStore from 'expo-secure-store';
 import axios from 'axios';
 import { Toast, ToastType } from '../../components/ui/Toast';
+import { BkIncidentModal } from '../../components/BkIncidentModal';
 
-type TabType = 'pelanggaran' | 'pemutihan' | 'prestasi' | 'konseling';
+type TabType = 'pelanggaran' | 'pemutihan' | 'prestasi' | 'konseling' | 'aduan';
+
+interface IncidentReportItem {
+  id: string;
+  report_code: string;
+  reporter_name: string;
+  reporter_class: string | null;
+  identity_masked: boolean;
+  reporter_role: string;
+  is_anonymous: boolean;
+  category: string;
+  urgency: string;
+  location: string;
+  incident_time: string | null;
+  reported_parties: string | null;
+  chronology: string;
+  attachment_url: string | null;
+  status: string;
+  handled_by_name: string | null;
+  bk_response: string | null;
+  action_taken: string | null;
+  created_at: string;
+}
 
 interface ViolationItem {
   id: string;
@@ -67,8 +90,11 @@ interface CounselingLog {
 export default function BkModuleScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const params = useLocalSearchParams<{ tab?: string }>();
 
-  const [activeTab, setActiveTab] = useState<TabType>('pelanggaran');
+  const [activeTab, setActiveTab] = useState<TabType>(
+    params?.tab === 'aduan' ? 'aduan' : 'pelanggaran'
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -100,6 +126,15 @@ export default function BkModuleScreen() {
   const [deductions, setDeductions] = useState<PointDeductionItem[]>([]);
   const [achievements, setAchievements] = useState<AchievementItem[]>([]);
   const [counselingLogs, setCounselingLogs] = useState<CounselingLog[]>([]);
+  const [incidents, setIncidents] = useState<IncidentReportItem[]>([]);
+  const [isIncidentHandler, setIsIncidentHandler] = useState(false);
+  const [revealIdentity, setRevealIdentity] = useState(false);
+  const [isIncidentModalOpen, setIsIncidentModalOpen] = useState(false);
+  const [selectedIncident, setSelectedIncident] = useState<IncidentReportItem | null>(null);
+  const [incidentStatusInput, setIncidentStatusInput] = useState('Diproses BK');
+  const [incidentResponseInput, setIncidentResponseInput] = useState('');
+  const [incidentActionInput, setIncidentActionInput] = useState('');
+  const [isUpdatingIncident, setIsUpdatingIncident] = useState(false);
   const [isAccessDenied, setIsAccessDenied] = useState(false);
   const [stats, setStats] = useState({
     totalViolations: 0,
@@ -109,10 +144,16 @@ export default function BkModuleScreen() {
   const [apiUrl, setApiUrl] = useState<string>('');
 
   useEffect(() => {
-    fetchBkData();
-  }, []);
+    if (params?.tab === 'aduan') {
+      setActiveTab('aduan');
+    }
+  }, [params?.tab]);
 
-  const fetchBkData = async () => {
+  useEffect(() => {
+    fetchBkData(revealIdentity);
+  }, [revealIdentity]);
+
+  const fetchBkData = async (shouldReveal = revealIdentity) => {
     try {
       const storedUser = await SecureStore.getItemAsync('sipena_user');
       let u: any = null;
@@ -163,13 +204,19 @@ export default function BkModuleScreen() {
 
       if (apiUrl && token) {
         try {
-          const [resDash, resViolations, resDeductions, resAchievements, resCounseling] = await Promise.allSettled([
+          const [resDash, resViolations, resDeductions, resAchievements, resCounseling, resIncidents] = await Promise.allSettled([
             axios.get(`${apiUrl}/api/bk/dashboard`, { headers }),
             axios.get(`${apiUrl}/api/bk/violations`, { headers }),
             axios.get(`${apiUrl}/api/bk/point-deductions`, { headers }),
             axios.get(`${apiUrl}/api/bk/achievements`, { headers }),
             axios.get(`${apiUrl}/api/bk/counseling`, { headers }),
+            axios.get(`${apiUrl}/api/bk/incidents${shouldReveal ? '?reveal_identity=1' : ''}`, { headers }),
           ]);
+
+          if (resIncidents.status === 'fulfilled' && resIncidents.value.data?.success) {
+            setIsIncidentHandler(Boolean(resIncidents.value.data.is_handler));
+            setIncidents(Array.isArray(resIncidents.value.data.data) ? resIncidents.value.data.data : []);
+          }
 
           if (resViolations.status === 'fulfilled' && resViolations.value.data?.data) {
             hasLoadedFromApi = true;
@@ -304,6 +351,40 @@ export default function BkModuleScreen() {
   const onRefresh = () => {
     setIsRefreshing(true);
     fetchBkData();
+  };
+
+  const handleOpenIncidentManage = (inc: IncidentReportItem) => {
+    setSelectedIncident(inc);
+    setIncidentStatusInput(inc.status || 'Diproses BK');
+    setIncidentResponseInput(inc.bk_response || '');
+    setIncidentActionInput(inc.action_taken || '');
+  };
+
+  const handleSaveIncidentUpdate = async () => {
+    if (!selectedIncident) return;
+    setIsUpdatingIncident(true);
+    try {
+      const currentApiUrl = await SecureStore.getItemAsync('sipena_api_url');
+      const token = await SecureStore.getItemAsync('sipena_token');
+      if (!currentApiUrl || !token) return;
+
+      await axios.put(
+        `${currentApiUrl}/api/bk/incidents/${selectedIncident.id}`,
+        {
+          status: incidentStatusInput,
+          bk_response: incidentResponseInput,
+          action_taken: incidentActionInput,
+        },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setSelectedIncident(null);
+      showToast('Status dan respons aduan berhasil diperbarui.', 'success');
+      fetchBkData(revealIdentity);
+    } catch (err: any) {
+      showToast(err?.response?.data?.message || 'Gagal memperbarui status aduan.', 'error');
+    } finally {
+      setIsUpdatingIncident(false);
+    }
   };
 
   const handleConfirmBooking = async () => {
@@ -586,6 +667,19 @@ export default function BkModuleScreen() {
                       />
                       <Text style={[styles.tabText, activeTab === 'konseling' && styles.tabTextActive]}>
                         Konseling ({filteredCounseling.length})
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.tabButtonScroll, activeTab === 'aduan' && styles.tabButtonActive]}
+                      onPress={() => setActiveTab('aduan')}
+                    >
+                      <Ionicons
+                        name="shield-outline"
+                        size={15}
+                        color={activeTab === 'aduan' ? '#E11D48' : Colors.textLight}
+                      />
+                      <Text style={[styles.tabText, activeTab === 'aduan' && { color: '#BE123C', fontWeight: '700' }]}>
+                        Aduan Aman ({incidents.length})
                       </Text>
                     </TouchableOpacity>
                   </ScrollView>
@@ -871,6 +965,154 @@ export default function BkModuleScreen() {
                         )}
                       </View>
                     )}
+
+                    {/* TAB 5: ADUAN KEJADIAN AMAN */}
+                    {activeTab === 'aduan' && (
+                      <View>
+                        <View style={styles.incidentHeaderBanner}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.sectionTitle}>Kanal Aduan Kejadian & Anti-Perundungan</Text>
+                            <Text style={styles.sectionSubtitle}>
+                              {isIncidentHandler
+                                ? 'Kelola aduan kejadian dari siswa secara rahasia dan tindak lanjuti segera.'
+                                : 'Laporkan perundungan atau kejadian mendesak secara anonim maupun terbuka langsung ke Guru BK.'}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
+                          <TouchableOpacity
+                            style={styles.reportIncidentCtaBtn}
+                            onPress={() => setIsIncidentModalOpen(true)}
+                          >
+                            <Ionicons name="shield-checkmark" size={16} color="#FFFFFF" />
+                            <Text style={styles.reportIncidentCtaText}>Buat Laporan Kejadian Aman</Text>
+                          </TouchableOpacity>
+                          {isIncidentHandler && (
+                            <TouchableOpacity
+                              style={[
+                                styles.revealIdentityBtn,
+                                revealIdentity && { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' },
+                              ]}
+                              onPress={() => setRevealIdentity((prev) => !prev)}
+                            >
+                              <Ionicons
+                                name={revealIdentity ? 'eye-off-outline' : 'eye-outline'}
+                                size={15}
+                                color={revealIdentity ? '#B45309' : '#475569'}
+                              />
+                              <Text
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: '700',
+                                  color: revealIdentity ? '#B45309' : '#475569',
+                                }}
+                              >
+                                {revealIdentity ? 'Masking' : 'Buka Anonim'}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+
+                        {incidents.length === 0 ? (
+                          <View style={styles.emptyBox}>
+                            <View style={styles.emptyIconBox}>
+                              <Ionicons name="shield-checkmark" size={38} color="#E11D48" />
+                            </View>
+                            <Text style={styles.emptyTitle}>Belum Ada Aduan Kejadian</Text>
+                            <Text style={styles.emptyDesc}>
+                              {isIncidentHandler
+                                ? 'Belum ada laporan kejadian atau perundungan yang masuk.'
+                                : 'Jika Anda mengalami atau melihat perundungan, gunakan tombol di atas untuk melapor dengan aman ke BK.'}
+                            </Text>
+                          </View>
+                        ) : (
+                          incidents.map((inc) => (
+                            <View key={inc.id} style={styles.incidentCard}>
+                              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                                  <View style={styles.incidentCodeBadge}>
+                                    <Text style={styles.incidentCodeText}>{inc.report_code}</Text>
+                                  </View>
+                                  {inc.urgency === 'darurat' && (
+                                    <View style={styles.urgencyDaruratBadge}>
+                                      <Text style={styles.urgencyDaruratText}>DARURAT</Text>
+                                    </View>
+                                  )}
+                                  {inc.is_anonymous && (
+                                    <View style={styles.anonPillBadge}>
+                                      <Text style={styles.anonPillText}>Anonim</Text>
+                                    </View>
+                                  )}
+                                </View>
+                                <View style={styles.incidentStatusBadge}>
+                                  <Text style={styles.incidentStatusText}>{inc.status}</Text>
+                                </View>
+                              </View>
+
+                              <Text style={styles.incidentCategoryText}>
+                                {inc.category} ({inc.reporter_role === 'korban' ? 'Korban' : 'Saksi'})
+                              </Text>
+                              <Text style={styles.incidentMetaText}>
+                                Pelapor: {inc.reporter_name}
+                                {inc.reporter_class ? ` (${inc.reporter_class})` : ''} • Lokasi: {inc.location}
+                              </Text>
+                              {inc.incident_time && (
+                                <Text style={styles.incidentMetaText}>Waktu: {inc.incident_time}</Text>
+                              )}
+                              {inc.reported_parties && (
+                                <Text style={styles.incidentMetaText}>Terlapor: {inc.reported_parties}</Text>
+                              )}
+
+                              <View style={styles.chronologyBox}>
+                                <Text style={styles.chronologyText}>{inc.chronology}</Text>
+                              </View>
+
+                              {inc.attachment_url && (
+                                <TouchableOpacity
+                                  style={styles.certButton}
+                                  onPress={() => {
+                                    const fullUrl = inc.attachment_url?.startsWith('http')
+                                      ? inc.attachment_url
+                                      : `${apiUrl}${inc.attachment_url}`;
+                                    Linking.openURL(fullUrl);
+                                  }}
+                                >
+                                  <Ionicons name="image-outline" size={14} color="#2563EB" />
+                                  <Text style={styles.certButtonText}>Lihat Foto Bukti Lampiran</Text>
+                                </TouchableOpacity>
+                              )}
+
+                              {inc.bk_response && (
+                                <View style={styles.bkReplyBox}>
+                                  <Text style={styles.bkReplyLabel}>
+                                    Tanggapan Guru BK{inc.handled_by_name ? ` (${inc.handled_by_name})` : ''}:
+                                  </Text>
+                                  <Text style={styles.bkReplyText}>{inc.bk_response}</Text>
+                                </View>
+                              )}
+
+                              {isIncidentHandler && inc.action_taken && (
+                                <View style={styles.actionBox}>
+                                  <Text style={styles.actionLabel}>Catatan Internal BK:</Text>
+                                  <Text style={styles.actionText}>{inc.action_taken}</Text>
+                                </View>
+                              )}
+
+                              {isIncidentHandler && (
+                                <TouchableOpacity
+                                  style={styles.manageIncidentBtn}
+                                  onPress={() => handleOpenIncidentManage(inc)}
+                                >
+                                  <Ionicons name="create-outline" size={15} color="#0F766E" />
+                                  <Text style={styles.manageIncidentBtnText}>Tindak Lanjut / Balas Laporan</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          ))
+                        )}
+                      </View>
+                    )}
                   </ScrollView>
                 )}
               </>
@@ -936,6 +1178,100 @@ export default function BkModuleScreen() {
       </Modal>
       </>
       )}
+
+      {/* Modal Kelola Tindak Lanjut Aduan (Khusus Guru BK / Pimpinan) */}
+      <Modal
+        visible={Boolean(selectedIncident)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedIncident(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { paddingBottom: insets.bottom + 20 }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                Tindak Lanjut {selectedIncident?.report_code || 'Aduan'}
+              </Text>
+              <TouchableOpacity onPress={() => setSelectedIncident(null)}>
+                <Ionicons name="close" size={22} color={Colors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.fieldLabel}>Status Penanganan:</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              {['Diterima', 'Diproses BK', 'Tindak Lanjut', 'Selesai'].map((st) => (
+                <TouchableOpacity
+                  key={st}
+                  onPress={() => setIncidentStatusInput(st)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: incidentStatusInput === st ? '#0F766E' : '#CBD5E1',
+                    backgroundColor: incidentStatusInput === st ? '#F0FDFA' : '#F8FAFC',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color: incidentStatusInput === st ? '#0F766E' : '#475569',
+                    }}
+                  >
+                    {st}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={styles.fieldLabel}>Balasan Aman untuk Siswa Pelapor:</Text>
+            <TextInput
+              style={[styles.inputBox, { height: 74, textAlignVertical: 'top' }]}
+              multiline
+              placeholder="Tulis pesan pendampingan / jadwal pertemuan BK yang aman..."
+              value={incidentResponseInput}
+              onChangeText={setIncidentResponseInput}
+              placeholderTextColor={Colors.textLight}
+            />
+
+            <Text style={styles.fieldLabel}>Catatan Tindak Lanjut Internal BK:</Text>
+            <TextInput
+              style={[styles.inputBox, { height: 64, textAlignVertical: 'top' }]}
+              multiline
+              placeholder="Catatan penanganan internal (tidak tampil di akun siswa)..."
+              value={incidentActionInput}
+              onChangeText={setIncidentActionInput}
+              placeholderTextColor={Colors.textLight}
+            />
+
+            <TouchableOpacity
+              style={[styles.submitBookingBtn, isUpdatingIncident && { opacity: 0.6 }]}
+              onPress={handleSaveIncidentUpdate}
+              disabled={isUpdatingIncident}
+            >
+              {isUpdatingIncident ? (
+                <ActivityIndicator color="#FFFFFF" size="small" />
+              ) : (
+                <>
+                  <Ionicons name="checkmark-circle" size={16} color="#FFFFFF" />
+                  <Text style={styles.submitBookingBtnText}>Simpan Status & Balasan</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal Lapor Kejadian Aman */}
+      <BkIncidentModal
+        visible={isIncidentModalOpen}
+        onClose={() => setIsIncidentModalOpen(false)}
+        onSuccess={(msg) => {
+          showToast(msg, 'success');
+          fetchBkData(revealIdentity);
+        }}
+      />
 
       {/* Toast */}
       <Toast
@@ -1579,5 +1915,148 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#2563EB',
+  },
+  incidentHeaderBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  reportIncidentCtaBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#E11D48',
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+  },
+  reportIncidentCtaText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  revealIdentityBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+  },
+  incidentCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#FFE4E6',
+  },
+  incidentCodeBadge: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  incidentCodeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#334155',
+  },
+  urgencyDaruratBadge: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  urgencyDaruratText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#B91C1C',
+  },
+  anonPillBadge: {
+    backgroundColor: '#F0FDFA',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#CCFBF1',
+  },
+  anonPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#0F766E',
+  },
+  incidentStatusBadge: {
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  incidentStatusText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#4338CA',
+  },
+  incidentCategoryText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginBottom: 3,
+  },
+  incidentMetaText: {
+    fontSize: 11,
+    color: '#475569',
+    marginBottom: 2,
+  },
+  chronologyBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 6,
+  },
+  chronologyText: {
+    fontSize: 12,
+    color: '#1E293B',
+    lineHeight: 17,
+  },
+  bkReplyBox: {
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 8,
+  },
+  bkReplyLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#166534',
+    marginBottom: 2,
+  },
+  bkReplyText: {
+    fontSize: 12,
+    color: '#14532D',
+  },
+  manageIncidentBtn: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#99F6E4',
+    borderRadius: 10,
+    paddingVertical: 9,
+  },
+  manageIncidentBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0F766E',
   },
 });

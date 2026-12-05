@@ -60,10 +60,11 @@ export default function NotifikasiScreen() {
               const upperType = String(item.type || '').toUpperCase();
               const isMaint = upperType === 'MAINTENANCE';
               const isBday = upperType === 'BIRTHDAY';
+              const isIncident = upperType.startsWith('BK_INCIDENT');
               return {
                 id: item.id?.toString() || `notif-${idx}`,
-                type: (isMaint ? 'maintenance' : isBday ? 'ulangtahun' : 'pengumuman') as any,
-                title: item.title || (isMaint ? 'Pengingat Maintenance' : isBday ? 'Selamat Ulang Tahun!' : 'Pemberitahuan'),
+                type: (isMaint ? 'maintenance' : isBday ? 'ulangtahun' : isIncident ? 'aduan' : 'pengumuman') as any,
+                title: item.title || (isMaint ? 'Pengingat Maintenance' : isBday ? 'Selamat Ulang Tahun!' : isIncident ? 'Aduan Kejadian BK' : 'Pemberitahuan'),
                 body: item.message || item.body || '',
                 time: item.created_at ? new Date(item.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) : 'Hari ini',
                 isRead: Boolean(item.is_read),
@@ -122,6 +123,8 @@ export default function NotifikasiScreen() {
 
     if (item?.type === 'maintenance' || item?.path?.includes('assets')) {
       router.push('/modules/sarpras');
+    } else if ((item?.type as any) === 'aduan' || item?.path?.includes('bk-incidents') || item?.path?.includes('tab=incidents')) {
+      router.push('/modules/bk?tab=aduan' as any);
     } else if ((item?.type as any) === 'ulangtahun') {
       router.push('/(tabs)');
     } else if (item?.id?.startsWith('ann-') || item?.type === 'pengumuman') {
@@ -149,6 +152,8 @@ export default function NotifikasiScreen() {
         return { icon: 'construct' as const, color: '#EA580C', bg: '#FFF7ED' };
       case 'ulangtahun':
         return { icon: 'gift' as const, color: '#D97706', bg: '#FEF3C7' };
+      case 'aduan':
+        return { icon: 'shield' as const, color: '#E11D48', bg: '#FFE4E6' };
       default:
         return { icon: 'megaphone' as const, color: '#F59E0B', bg: '#FFFBEB' };
     }

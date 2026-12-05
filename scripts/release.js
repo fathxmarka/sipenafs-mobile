@@ -67,6 +67,10 @@ Tautan Permanen Versi Terbaru:
 - Khusus 64-Bit: https://github.com/${GITHUB_REPO}/releases/latest/download/sipenafs-mobile-64bit.apk
 
 Apa yang Baru di Versi ${version}:
+• Kanal Lapor Kejadian Aman & Anti-Perundungan (BK & TPPK - Tanpa QR):
+  - Siswa kini bisa langsung melaporkan perundungan, pemalakan, cyberbullying, atau kejadian mendesak lewat tombol cepat "Lapor Kejadian / Perundungan" di Dashboard Siswa dan Tab Aduan Aman di Modul BK (tanpa perlu scan QR karena sudah login dengan akun siswa).
+  - Mendukung pilihan peran pelapor (Korban / Saksi), tingkat urgensi (Standar / Darurat), lampiran foto bukti langsung dari kamera HP, dan saklar "Sembunyikan Identitas (Anonim)" secara default.
+  - Guru BK, TPPK, Wakasek Kesiswaan, & Kepala Sekolah menerima notifikasi real-time, membalas laporan secara privat ke akun siswa, dan menindaklanjuti status aduan langsung dari aplikasi Android.
 • Perbaikan Form Ketik Ucapan Ulang Tahun (Safe-Area & Anti-Tertutup Keypad Android):
   - Menambahkan safe-area bottom padding agar form ketik dan tombol kirim tidak tertutup frame/navigation bar HP Android.
   - Penyesuaian ketinggian modal otomatis saat keypad muncul agar kolom ketik selalu terlihat jelas di atas keyboard.
