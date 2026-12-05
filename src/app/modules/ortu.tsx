@@ -4,7 +4,7 @@ import {
   ActivityIndicator, RefreshControl, TextInput, Modal, Linking
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons, Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import Colors from '../../constants/Colors';
 import * as SecureStore from 'expo-secure-store';
@@ -50,6 +50,18 @@ interface SubjectScore {
   grade: string;
 }
 
+interface ExamResultItem {
+  id: string;
+  examName: string;
+  subjectName: string;
+  examType: string;
+  score: number;
+  scorePg: number;
+  scoreEssay: number;
+  status: string;
+  date: string;
+}
+
 interface LeaveRequestItem {
   id: string;
   type: 'Sakit' | 'Izin';
@@ -63,8 +75,13 @@ interface LeaveRequestItem {
 export default function OrtuModuleScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const params = useLocalSearchParams<{ tab?: string }>();
+  const initialTab: TabType =
+    params.tab === 'nilai' || params.tab === 'karakter' || params.tab === 'izin' || params.tab === 'konsultasi'
+      ? params.tab
+      : 'presensi';
 
-  const [activeTab, setActiveTab] = useState<TabType>('presensi');
+  const [activeTab, setActiveTab] = useState<TabType>(initialTab);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -109,6 +126,8 @@ export default function OrtuModuleScreen() {
 
   const [attendanceLogs, setAttendanceLogs] = useState<AttendanceLog[]>([]);
   const [subjectScores, setSubjectScores] = useState<SubjectScore[]>([]);
+  const [examResults, setExamResults] = useState<ExamResultItem[]>([]);
+  const [nilaiSubTab, setNilaiSubTab] = useState<'semua' | 'cbt' | 'rapor'>('semua');
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequestItem[]>([]);
 
   // Karakter & Prestasi data
@@ -125,6 +144,18 @@ export default function OrtuModuleScreen() {
   const [deductions, setDeductions] = useState<any[]>([]);
   const [achievements, setAchievements] = useState<any[]>([]);
   const [charSubTab, setCharSubTab] = useState<'violations' | 'deductions' | 'achievements'>('violations');
+
+  useEffect(() => {
+    if (
+      params.tab === 'nilai' ||
+      params.tab === 'karakter' ||
+      params.tab === 'izin' ||
+      params.tab === 'konsultasi' ||
+      params.tab === 'presensi'
+    ) {
+      setActiveTab(params.tab);
+    }
+  }, [params.tab]);
 
   useEffect(() => {
     fetchParentOverview();
@@ -147,34 +178,69 @@ export default function OrtuModuleScreen() {
             if (data.student) {
               setChild(prev => ({
                 ...prev,
+                id: data.student.id?.toString() || prev.id,
                 name: data.student.name || prev.name,
                 nisn: data.student.nisn || prev.nisn,
-                className: data.classInfo?.name || prev.className,
-                homeroomTeacher: data.classInfo?.homeroomTeacher || prev.homeroomTeacher,
+                nis: data.student.nis || prev.nis,
+                className: data.classInfo?.name || data.student.class_name || prev.className,
+                homeroomTeacher: data.classInfo?.homeroomTeacher || data.homeroom_teacher || prev.homeroomTeacher,
+                attendanceSummary: data.attendance_stats ? {
+                  hadir: Number(data.attendance_stats.Hadir ?? 0),
+                  terlambat: Number(data.attendance_stats.Terlambat ?? 0),
+                  sakit: Number(data.attendance_stats.Sakit ?? 0),
+                  izin: Number(data.attendance_stats.Izin ?? 0),
+                  alpa: Number(data.attendance_stats.Alpa ?? 0),
+                } : prev.attendanceSummary,
               }));
             }
             if (Array.isArray(data.recent_attendances)) {
               setAttendanceLogs(
                 data.recent_attendances.map((att: any) => ({
                   id: att.id?.toString() || Math.random().toString(),
-                  date: att.date ? att.date.slice(0, 10) : 'Hari Ini',
-                  time: att.check_in_time ? att.check_in_time.slice(11, 16) + ' WIB' : '06:48 WIB',
+                  date: att.date ? String(att.date).slice(0, 10) : 'Hari Ini',
+                  time: att.check_in_time ? String(att.check_in_time).slice(11, 16) + ' WIB' : '-',
                   status: att.status || 'Hadir',
                 }))
               );
             }
             if (Array.isArray(data.grades)) {
               setSubjectScores(
-                data.grades.map((g: any) => ({
-                  id: g.id?.toString() || Math.random().toString(),
-                  subjectName: g.subject_name || g.name || 'Mata Pelajaran',
-                  tugas: Number(g.Tugas || 80),
-                  uts: Number(g.UTS || 85),
-                  uas: Number(g.UAS || 88),
-                  average: Number(g.average || 84),
-                  grade: Number(g.average || 84) >= 85 ? 'A' : 'B',
-                }))
+                data.grades.map((g: any, idx: number) => {
+                  const avg = Number(g.average ?? g.score ?? 0);
+                  const safeAvg = Number.isFinite(avg) ? avg : 0;
+                  return {
+                    id: g.id?.toString() || `grade-${idx}`,
+                    subjectName: g.subject_name || g.name || 'Mata Pelajaran',
+                    tugas: Number(g.Tugas ?? 0) || 0,
+                    uts: Number(g.UTS ?? 0) || 0,
+                    uas: Number(g.UAS ?? 0) || 0,
+                    average: safeAvg,
+                    grade: safeAvg >= 85 ? 'A' : safeAvg >= 75 ? 'B' : safeAvg >= 60 ? 'C' : 'D',
+                  };
+                })
               );
+            }
+            if (Array.isArray(data.examResults)) {
+              setExamResults(
+                data.examResults.map((ex: any, idx: number) => {
+                  const rawScore = Number(ex.score ?? ex.score_total ?? 0);
+                  const rawPg = Number(ex.score_pg ?? 0);
+                  const rawEssay = Number(ex.score_essay ?? 0);
+                  return {
+                    id: ex.id?.toString() || `exam-${idx}`,
+                    examName: ex.examName || 'Ujian CBT',
+                    subjectName: ex.subjectName || '-',
+                    examType: ex.examType || 'CBT',
+                    score: Number.isFinite(rawScore) ? Math.round(rawScore * 10) / 10 : 0,
+                    scorePg: Number.isFinite(rawPg) ? Math.round(rawPg * 10) / 10 : 0,
+                    scoreEssay: Number.isFinite(rawEssay) ? Math.round(rawEssay * 10) / 10 : 0,
+                    status: ex.status || 'Selesai',
+                    date: ex.date ? String(ex.date) : '',
+                  };
+                })
+              );
+            } else {
+              setExamResults([]);
             }
             if (data.character_summary) {
               setCharacterSummary(data.character_summary);
@@ -448,45 +514,178 @@ export default function OrtuModuleScreen() {
             </View>
           )}
 
-          {/* TAB 2: NILAI */}
+          {/* TAB 2: NILAI & HASIL CBT */}
           {activeTab === 'nilai' && (
             <View>
-              <Text style={styles.sectionTitle}>Rangkuman Nilai Semester Berjalan</Text>
+              <Text style={styles.sectionTitle}>Nilai Ujian CBT & Rapor</Text>
               <Text style={styles.sectionSubtitle}>
-                Daftar nilai tugas harian, penilaian tengah semester, dan proyek mata pelajaran.
+                Pantau hasil ujian online (CBT) serta rangkuman nilai tugas harian, PTS/UTS, dan PAS/UAS ananda.
               </Text>
 
-              {subjectScores.map(score => (
-                <View key={score.id} style={styles.gradeCard}>
-                  <View style={styles.gradeHeader}>
-                    <Text style={styles.gradeSubjectName}>{score.subjectName}</Text>
-                    <View style={styles.gradeLetterBadge}>
-                      <Text style={styles.gradeLetterText}>{score.grade}</Text>
+              {/* Sub-filter Pills */}
+              <View style={styles.nilaiFilterRow}>
+                <TouchableOpacity
+                  style={[styles.nilaiFilterChip, nilaiSubTab === 'semua' && styles.nilaiFilterChipActive]}
+                  onPress={() => setNilaiSubTab('semua')}
+                >
+                  <Text style={[styles.nilaiFilterText, nilaiSubTab === 'semua' && styles.nilaiFilterTextActive]}>
+                    Semua
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.nilaiFilterChip, nilaiSubTab === 'cbt' && styles.nilaiFilterChipActive]}
+                  onPress={() => setNilaiSubTab('cbt')}
+                >
+                  <Text style={[styles.nilaiFilterText, nilaiSubTab === 'cbt' && styles.nilaiFilterTextActive]}>
+                    Ujian CBT ({examResults.length})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.nilaiFilterChip, nilaiSubTab === 'rapor' && styles.nilaiFilterChipActive]}
+                  onPress={() => setNilaiSubTab('rapor')}
+                >
+                  <Text style={[styles.nilaiFilterText, nilaiSubTab === 'rapor' && styles.nilaiFilterTextActive]}>
+                    Nilai Rapor ({subjectScores.length})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* SECTION CBT */}
+              {(nilaiSubTab === 'semua' || nilaiSubTab === 'cbt') && (
+                <View style={{ marginBottom: 18 }}>
+                  <View style={styles.cbtSectionHeader}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name="laptop-outline" size={17} color="#6D28D9" />
+                      <Text style={styles.cbtSectionTitle}>Hasil Ujian CBT Terbaru</Text>
+                    </View>
+                    {examResults.length > 0 && (
+                      <View style={styles.cbtAvgBadge}>
+                        <Text style={styles.cbtAvgText}>
+                          Rata-rata: {(examResults.reduce((acc, cur) => acc + cur.score, 0) / examResults.length).toFixed(1)}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+
+                  {examResults.length === 0 ? (
+                    <View style={styles.cbtEmptyCard}>
+                      <Ionicons name="document-text-outline" size={28} color="#9CA3AF" />
+                      <Text style={styles.cbtEmptyTitle}>Belum ada hasil ujian CBT</Text>
+                      <Text style={styles.cbtEmptySub}>
+                        Nilai akan muncul otomatis setelah ananda menyelesaikan ujian CBT.
+                      </Text>
+                    </View>
+                  ) : (
+                    examResults.map(ex => {
+                      const statusLower = (ex.status || '').toLowerCase();
+                      const isPendingEssay = statusLower.includes('menunggu');
+                      const isLocked = statusLower.includes('terkunci') || statusLower.includes('blokir');
+                      const formattedDate = ex.date ? ex.date.slice(0, 10) : '-';
+                      return (
+                        <View key={ex.id} style={styles.cbtCard}>
+                          <View style={styles.cbtCardTop}>
+                            <View style={{ flex: 1, paddingRight: 10 }}>
+                              <Text style={styles.cbtExamTitle}>{ex.examName}</Text>
+                              <Text style={styles.cbtSubjectMeta}>
+                                {ex.subjectName} • {formattedDate}
+                              </Text>
+                            </View>
+                            <View style={styles.cbtScoreCircle}>
+                              <Text style={styles.cbtScoreValue}>{ex.score}</Text>
+                              <Text style={styles.cbtScoreLabel}>NILAI</Text>
+                            </View>
+                          </View>
+
+                          <View style={styles.cbtCardBottom}>
+                            <View style={styles.cbtBreakdownRow}>
+                              <Text style={styles.cbtBreakdownText}>PG: {ex.scorePg}</Text>
+                              <Text style={styles.cbtBreakdownDot}>•</Text>
+                              <Text style={styles.cbtBreakdownText}>Esai: {ex.scoreEssay}</Text>
+                            </View>
+                            <View
+                              style={[
+                                styles.cbtStatusBadge,
+                                isPendingEssay
+                                  ? { backgroundColor: '#FFFBEB' }
+                                  : isLocked
+                                    ? { backgroundColor: '#FEF2F2' }
+                                    : { backgroundColor: '#ECFDF5' },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.cbtStatusText,
+                                  isPendingEssay
+                                    ? { color: '#D97706' }
+                                    : isLocked
+                                      ? { color: '#DC2626' }
+                                      : { color: '#059669' },
+                                ]}
+                              >
+                                {ex.status}
+                              </Text>
+                            </View>
+                          </View>
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+              )}
+
+              {/* SECTION NILAI RAPOR */}
+              {(nilaiSubTab === 'semua' || nilaiSubTab === 'rapor') && (
+                <View>
+                  <View style={[styles.cbtSectionHeader, { marginBottom: 10 }]}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name="school-outline" size={17} color="#EC4899" />
+                      <Text style={styles.cbtSectionTitle}>Rangkuman Nilai Semester Berjalan</Text>
                     </View>
                   </View>
 
-                  <View style={styles.gradeBreakdown}>
-                    <View style={styles.gradeSubItem}>
-                      <Text style={styles.gradeSubKey}>Tugas</Text>
-                      <Text style={styles.gradeSubVal}>{score.tugas}</Text>
-                    </View>
-                    <View style={styles.gradeSubItem}>
-                      <Text style={styles.gradeSubKey}>PTS / UTS</Text>
-                      <Text style={styles.gradeSubVal}>{score.uts}</Text>
-                    </View>
-                    <View style={styles.gradeSubItem}>
-                      <Text style={styles.gradeSubKey}>PAS / UAS</Text>
-                      <Text style={styles.gradeSubVal}>{score.uas}</Text>
-                    </View>
-                    <View style={styles.gradeSubItem}>
-                      <Text style={styles.gradeSubKey}>Rerata</Text>
-                      <Text style={[styles.gradeSubVal, { color: '#EC4899', fontWeight: '800' }]}>
-                        {score.average}
+                  {subjectScores.length === 0 ? (
+                    <View style={styles.cbtEmptyCard}>
+                      <Ionicons name="bar-chart-outline" size={28} color="#9CA3AF" />
+                      <Text style={styles.cbtEmptyTitle}>Belum ada nilai rapor</Text>
+                      <Text style={styles.cbtEmptySub}>
+                        Nilai tugas harian, PTS, dan PAS yang diinput guru akan tampil di sini.
                       </Text>
                     </View>
-                  </View>
+                  ) : (
+                    subjectScores.map(score => (
+                      <View key={score.id} style={styles.gradeCard}>
+                        <View style={styles.gradeHeader}>
+                          <Text style={styles.gradeSubjectName}>{score.subjectName}</Text>
+                          <View style={styles.gradeLetterBadge}>
+                            <Text style={styles.gradeLetterText}>{score.grade}</Text>
+                          </View>
+                        </View>
+
+                        <View style={styles.gradeBreakdown}>
+                          <View style={styles.gradeSubItem}>
+                            <Text style={styles.gradeSubKey}>Tugas</Text>
+                            <Text style={styles.gradeSubVal}>{score.tugas}</Text>
+                          </View>
+                          <View style={styles.gradeSubItem}>
+                            <Text style={styles.gradeSubKey}>PTS / UTS</Text>
+                            <Text style={styles.gradeSubVal}>{score.uts}</Text>
+                          </View>
+                          <View style={styles.gradeSubItem}>
+                            <Text style={styles.gradeSubKey}>PAS / UAS</Text>
+                            <Text style={styles.gradeSubVal}>{score.uas}</Text>
+                          </View>
+                          <View style={styles.gradeSubItem}>
+                            <Text style={styles.gradeSubKey}>Rerata</Text>
+                            <Text style={[styles.gradeSubVal, { color: '#EC4899', fontWeight: '800' }]}>
+                              {score.average}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+                    ))
+                  )}
                 </View>
-              ))}
+              )}
             </View>
           )}
 
@@ -1651,5 +1850,151 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#7C3AED',
+  },
+  nilaiFilterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  nilaiFilterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#F3F4F6',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  nilaiFilterChipActive: {
+    backgroundColor: '#FDF2F8',
+    borderColor: '#F9A8D4',
+  },
+  nilaiFilterText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.textLight,
+  },
+  nilaiFilterTextActive: {
+    color: '#DB2777',
+    fontWeight: '700',
+  },
+  cbtSectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  cbtSectionTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.text,
+  },
+  cbtAvgBadge: {
+    backgroundColor: '#F5F3FF',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+  },
+  cbtAvgText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#6D28D9',
+  },
+  cbtEmptyCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    paddingVertical: 24,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  cbtEmptyTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.text,
+    marginTop: 8,
+  },
+  cbtEmptySub: {
+    fontSize: 11,
+    color: Colors.textLight,
+    textAlign: 'center',
+    marginTop: 4,
+  },
+  cbtCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  cbtCardTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  cbtExamTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.text,
+  },
+  cbtSubjectMeta: {
+    fontSize: 11,
+    color: Colors.textLight,
+    marginTop: 3,
+  },
+  cbtScoreCircle: {
+    minWidth: 58,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 12,
+    backgroundColor: '#F5F3FF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    alignItems: 'center',
+  },
+  cbtScoreValue: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#6D28D9',
+  },
+  cbtScoreLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#7C3AED',
+  },
+  cbtCardBottom: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+  },
+  cbtBreakdownRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  cbtBreakdownText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.textLight,
+  },
+  cbtBreakdownDot: {
+    fontSize: 11,
+    color: '#9CA3AF',
+  },
+  cbtStatusBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  cbtStatusText: {
+    fontSize: 10,
+    fontWeight: '700',
   },
 });

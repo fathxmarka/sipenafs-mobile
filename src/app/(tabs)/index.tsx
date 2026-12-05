@@ -1391,10 +1391,10 @@ export default function HomeScreen() {
 
                 <TouchableOpacity
                   style={styles.parentActionItem}
-                  onPress={() => router.push('/modules/erapor' as any)}
+                  onPress={() => router.push({ pathname: '/modules/ortu', params: { tab: 'nilai' } } as any)}
                 >
                   <Ionicons name="ribbon" size={22} color="#3B82F6" />
-                  <Text style={styles.parentActionText}>Rapor Ananda</Text>
+                  <Text style={styles.parentActionText}>Nilai & CBT</Text>
                 </TouchableOpacity>
               </View>
             </View>
