@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  ActivityIndicator, RefreshControl, TextInput, Modal, Dimensions
+  ActivityIndicator, RefreshControl, TextInput, Modal, Dimensions, Switch
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -14,7 +14,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
-type TabType = 'sarpras' | 'lokasi' | 'maintenance';
+type TabType = 'sarpras' | 'peminjaman' | 'lokasi' | 'maintenance';
 
 interface AssetItem {
   id: string;
@@ -23,8 +23,36 @@ interface AssetItem {
   code: string;
   condition: 'Baik' | 'Rusak Ringan' | 'Rusak Berat';
   quantity: number;
+  borrowed_qty?: number;
+  available_qty?: number;
   category?: string;
   serial_numbers?: Array<{ sn: string; status?: string }>;
+}
+
+interface LoanItem {
+  id: string;
+  loan_code: string;
+  asset_id: string;
+  quantity: number;
+  serial_number?: string | null;
+  borrower_type: 'GURU' | 'SISWA' | 'EXTERNAL' | string;
+  borrower_name: string;
+  borrower_phone?: string | null;
+  borrower_identity?: string | null;
+  borrower_organization?: string | null;
+  usage_location_id?: number | null;
+  usage_location_text?: string | null;
+  purpose: string;
+  loan_date: string;
+  due_date: string;
+  returned_at?: string | null;
+  status: 'MENUNGGU' | 'DIPINJAM' | 'DIKEMBALIKAN' | 'DITOLAK' | string;
+  condition_after?: string | null;
+  return_notes?: string | null;
+  rejection_reason?: string | null;
+  is_overdue?: boolean;
+  asset?: { id: string; name: string; category?: string; condition?: string };
+  location?: { id: number | string; name: string } | null;
 }
 
 interface RoomItem {
@@ -129,7 +157,45 @@ export default function SarprasModuleScreen() {
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [rooms, setRooms] = useState<RoomItem[]>([]);
   const [maintenances, setMaintenances] = useState<MaintenanceItem[]>([]);
+  const [loansList, setLoansList] = useState<LoanItem[]>([]);
+  const [loanSummary, setLoanSummary] = useState({ menunggu: 0, dipinjam: 0, terlambat: 0, dikembalikan: 0, ditolak: 0 });
+  const [loanConfig, setLoanConfig] = useState({ sarpras_allow_student_loan: true, sarpras_allow_external_loan: false });
+  const [loanTeachers, setLoanTeachers] = useState<Array<{ id: string; name: string; nip?: string }>>([]);
+  const [loanStudents, setLoanStudents] = useState<Array<{ id: string; name: string; nisn?: string; class_name?: string }>>([]);
+  const [loanStatusFilter, setLoanStatusFilter] = useState<string>('ALL');
+
+  // Peminjaman Modals & Form States
+  const [isLoanModalOpen, setIsLoanModalOpen] = useState(false);
+  const [isSubmittingLoan, setIsSubmittingLoan] = useState(false);
+  const [loanAssetSearch, setLoanAssetSearch] = useState('');
+  const [loanPersonSearch, setLoanPersonSearch] = useState('');
+  const [loanDurationPreset, setLoanDurationPreset] = useState<'2h' | '4h' | 'eod' | '1d'>('4h');
+  const [loanForm, setLoanForm] = useState({
+    asset_id: '',
+    quantity: 1,
+    borrower_type: 'GURU' as 'GURU' | 'SISWA' | 'EXTERNAL',
+    teacher_id: '',
+    student_id: '',
+    borrower_name: '',
+    borrower_phone: '',
+    borrower_organization: '',
+    borrower_identity: '',
+    usage_location_id: '',
+    usage_location_text: '',
+    purpose: '',
+    auto_approve: false,
+  });
+
+  const [isRejectModalOpen, setIsRejectModalOpen] = useState(false);
+  const [selectedLoanForAction, setSelectedLoanForAction] = useState<LoanItem | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
+  const [returnCondition, setReturnCondition] = useState<'Baik' | 'Rusak Ringan' | 'Rusak Berat' | 'Hilang'>('Baik');
+  const [returnNotes, setReturnNotes] = useState('');
+
   const [userRole, setUserRole] = useState<string>('admin');
+  const [userCaps, setUserCaps] = useState<string[]>([]);
 
   useEffect(() => {
     loadUserRole();
@@ -142,11 +208,23 @@ export default function SarprasModuleScreen() {
       if (stored) {
         const u = JSON.parse(stored);
         if (u.role) setUserRole(u.role.toLowerCase());
+        if (Array.isArray(u.capabilities)) {
+          setUserCaps(u.capabilities.map((c: any) => String(c).toLowerCase()));
+        }
       }
     } catch (_) {}
   };
 
-  const isManagement = !userRole.includes('siswa') && !userRole.includes('student') && !userRole.includes('orang tua') && !userRole.includes('parent') && !userRole.includes('ortu');
+  const isStudentRole = userRole.includes('siswa') || userRole.includes('student');
+  const isParentRole = userRole.includes('orang tua') || userRole.includes('parent') || userRole.includes('ortu');
+  const isTeacherRole = userRole.includes('guru') || userRole.includes('wali kelas');
+  const isSarprasManager =
+    userRole.includes('admin') ||
+    userRole.includes('operator') ||
+    userRole.includes('tata usaha') ||
+    userRole.includes('kepala') ||
+    userCaps.includes('manage_sarpras');
+  const isManagement = isSarprasManager || (!isStudentRole && !isParentRole && !isTeacherRole);
 
   const formatCurrency = (val: number | null | undefined) => {
     if (!val || isNaN(val)) return 'Rp 0';
@@ -175,12 +253,16 @@ export default function SarprasModuleScreen() {
             axios.get(`${apiUrl}/api/assets`, { headers }),
             axios.get(`${apiUrl}/api/locations`, { headers }),
             axios.get(`${apiUrl}/api/assets/maintenances`, { headers }),
+            axios.get(`${apiUrl}/api/assets/loans/catalog`, { headers }),
+            axios.get(`${apiUrl}/api/assets/loans`, { headers }),
           ];
 
           const results = await Promise.allSettled(apiCalls);
           const resAssets = results[0];
           const resLocations = results[1];
           const resMaintenances = results[2];
+          const resLoanCatalog = results[3];
+          const resLoans = results[4];
 
           if (resAssets && resAssets.status === 'fulfilled' && resAssets.value.data?.data) {
             const apiAssets = resAssets.value.data.data.map((a: any) => {
@@ -190,18 +272,40 @@ export default function SarprasModuleScreen() {
                   ? (typeof a.serial_numbers === 'string' ? JSON.parse(a.serial_numbers) : a.serial_numbers)
                   : [];
               } catch (_) {}
+              const qty = Number(a.quantity || 1);
+              const borrowed = Number(a.borrowed_qty || 0);
+              const available = a.available_qty !== undefined ? Number(a.available_qty) : Math.max(0, qty - borrowed);
               return {
                 id: a.id?.toString() || Math.random().toString(),
                 name: a.name || 'Barang Inventaris',
                 roomName: a.location?.name || a.room?.name || a.location || 'Gedung Utama',
                 code: (parsedSNs.length > 0 && parsedSNs[0].sn) ? parsedSNs[0].sn : (a.code || `AST-${a.id || '001'}`),
                 condition: a.condition || 'Baik',
-                quantity: Number(a.quantity || 1),
+                quantity: qty,
+                borrowed_qty: borrowed,
+                available_qty: available,
                 category: a.category || a.sub_category || 'Sarpras',
                 serial_numbers: parsedSNs,
               };
             });
             setAssets(apiAssets);
+          }
+
+          if (resLoanCatalog && resLoanCatalog.status === 'fulfilled' && resLoanCatalog.value.data?.data) {
+            const cData = resLoanCatalog.value.data.data;
+            if (cData.config) {
+              setLoanConfig({
+                sarpras_allow_student_loan: cData.config.sarpras_allow_student_loan !== false,
+                sarpras_allow_external_loan: Boolean(cData.config.sarpras_allow_external_loan),
+              });
+            }
+            if (Array.isArray(cData.teachers)) setLoanTeachers(cData.teachers);
+            if (Array.isArray(cData.students)) setLoanStudents(cData.students);
+          }
+
+          if (resLoans && resLoans.status === 'fulfilled' && resLoans.value.data?.success) {
+            setLoansList(resLoans.value.data.data || []);
+            if (resLoans.value.data.summary) setLoanSummary(resLoans.value.data.summary);
           }
 
           if (resLocations && resLocations.status === 'fulfilled' && resLocations.value.data?.data) {
@@ -575,13 +679,28 @@ export default function SarprasModuleScreen() {
       </View>
 
       {/* Tabs */}
-      <View style={styles.tabContainer}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.tabScrollWrap}
+        contentContainerStyle={styles.tabContainer}
+      >
         <TouchableOpacity
           style={[styles.tabButton, activeTab === 'sarpras' && styles.tabButtonActive]}
           onPress={() => setActiveTab('sarpras')}
         >
           <Ionicons name="cube-outline" size={15} color={activeTab === 'sarpras' ? '#0284C7' : Colors.textLight} />
           <Text style={[styles.tabText, activeTab === 'sarpras' && styles.tabTextActive]}>Daftar Aset</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.tabButton, activeTab === 'peminjaman' && styles.tabButtonActive]}
+          onPress={() => setActiveTab('peminjaman')}
+        >
+          <Ionicons name="swap-horizontal-outline" size={15} color={activeTab === 'peminjaman' ? '#0284C7' : Colors.textLight} />
+          <Text style={[styles.tabText, activeTab === 'peminjaman' && styles.tabTextActive]}>
+            Peminjaman{loanSummary.menunggu > 0 ? ` (${loanSummary.menunggu})` : ''}
+          </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -599,7 +718,7 @@ export default function SarprasModuleScreen() {
           <Ionicons name="construct-outline" size={15} color={activeTab === 'maintenance' ? '#EA580C' : Colors.textLight} />
           <Text style={[styles.tabText, activeTab === 'maintenance' && { color: '#EA580C' }]}>Pemeliharaan</Text>
         </TouchableOpacity>
-      </View>
+      </ScrollView>
 
       {isLoading ? (
         <View style={styles.loadingContainer}>
@@ -729,14 +848,52 @@ export default function SarprasModuleScreen() {
                       </View>
                     </View>
 
-                    {/* Tombol Aksi: Kartu Kendali & Lapor Kerusakan */}
+                    {/* Tombol Aksi: Pinjam, Kartu Kendali & Lapor Kerusakan */}
                     <View style={styles.assetActionRow}>
+                      <TouchableOpacity
+                        style={styles.cardPinjamBtn}
+                        onPress={() => {
+                          if (isStudentRole && !loanConfig.sarpras_allow_student_loan) {
+                            showToast('Peminjaman sarpras oleh siswa sedang dinonaktifkan sekolah.', 'warning');
+                            return;
+                          }
+                          const avail = asset.available_qty ?? asset.quantity;
+                          if (asset.condition === 'Rusak Berat' || avail <= 0) {
+                            showToast('Stok barang tidak tersedia atau rusak berat.', 'warning');
+                            return;
+                          }
+                          setLoanForm({
+                            asset_id: asset.id,
+                            quantity: 1,
+                            borrower_type: isStudentRole ? 'SISWA' : 'GURU',
+                            teacher_id: '',
+                            student_id: '',
+                            borrower_name: '',
+                            borrower_phone: '',
+                            borrower_organization: '',
+                            borrower_identity: '',
+                            usage_location_id: '',
+                            usage_location_text: '',
+                            purpose: '',
+                            auto_approve: isSarprasManager,
+                          });
+                          setLoanAssetSearch('');
+                          setLoanPersonSearch('');
+                          setIsLoanModalOpen(true);
+                        }}
+                      >
+                        <Ionicons name="swap-horizontal-outline" size={14} color="#059669" />
+                        <Text style={styles.cardPinjamBtnText}>
+                          Pinjam ({asset.available_qty ?? asset.quantity}/{asset.quantity})
+                        </Text>
+                      </TouchableOpacity>
+
                       <TouchableOpacity
                         style={styles.cardDetailBtn}
                         onPress={() => fetchAndOpenCard(asset.id, asset.code)}
                       >
                         <Ionicons name="qr-code-outline" size={14} color="#0284C7" />
-                        <Text style={styles.cardDetailBtnText}>Kartu Kendali & Servis</Text>
+                        <Text style={styles.cardDetailBtnText}>Kartu Kendali</Text>
                       </TouchableOpacity>
 
                       <TouchableOpacity
@@ -744,7 +901,7 @@ export default function SarprasModuleScreen() {
                         onPress={() => handleOpenDamageReport(asset)}
                       >
                         <Ionicons name="alert-circle-outline" size={14} color="#EF4444" />
-                        <Text style={styles.cardLaporBtnText}>Lapor Kerusakan</Text>
+                        <Text style={styles.cardLaporBtnText}>Lapor</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -949,6 +1106,263 @@ export default function SarprasModuleScreen() {
                   </View>
                 ))
               )}
+            </View>
+          )}
+
+          {/* TAB 4: PEMINJAMAN SARPRAS */}
+          {activeTab === 'peminjaman' && (
+            <View>
+              <View style={styles.sectionHeaderRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sectionTitle}>Peminjaman Sarpras Sekolah</Text>
+                  <Text style={{ fontSize: 11, color: Colors.textLight }}>
+                    Pinjam proyektor, audio, atau inventaris oleh Guru, Siswa, & Pihak Eksternal
+                  </Text>
+                </View>
+                {(!isStudentRole || loanConfig.sarpras_allow_student_loan) && (
+                  <TouchableOpacity
+                    style={styles.loanAddBtn}
+                    onPress={() => {
+                      setLoanForm({
+                        asset_id: '',
+                        quantity: 1,
+                        borrower_type: isStudentRole ? 'SISWA' : 'GURU',
+                        teacher_id: '',
+                        student_id: '',
+                        borrower_name: '',
+                        borrower_phone: '',
+                        borrower_organization: '',
+                        borrower_identity: '',
+                        usage_location_id: '',
+                        usage_location_text: '',
+                        purpose: '',
+                        auto_approve: isSarprasManager,
+                      });
+                      setLoanAssetSearch('');
+                      setLoanPersonSearch('');
+                      setIsLoanModalOpen(true);
+                    }}
+                  >
+                    <Ionicons name="add" size={16} color="#FFFFFF" />
+                    <Text style={styles.loanAddBtnText}>Pinjam / Catat</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {/* Pengaturan Izin untuk Petugas Sarpras / Admin */}
+              {isSarprasManager && (
+                <View style={styles.loanConfigCard}>
+                  <Text style={styles.loanConfigTitle}>Pengaturan Izin Peminjaman</Text>
+                  <View style={styles.loanConfigRow}>
+                    <Text style={styles.loanConfigLabel}>Izinkan Siswa Meminjam Sarpras</Text>
+                    <Switch
+                      value={loanConfig.sarpras_allow_student_loan}
+                      onValueChange={async (val) => {
+                        try {
+                          const apiUrl = await SecureStore.getItemAsync('sipena_api_url');
+                          const token = await SecureStore.getItemAsync('sipena_token');
+                          const res = await axios.put(
+                            `${apiUrl}/api/assets/loans/config`,
+                            { sarpras_allow_student_loan: val },
+                            { headers: { Authorization: `Bearer ${token}` } }
+                          );
+                          if (res.data?.success) {
+                            setLoanConfig(prev => ({ ...prev, sarpras_allow_student_loan: val }));
+                            showToast('Izin peminjaman siswa diperbarui.', 'success');
+                          }
+                        } catch (err: any) {
+                          showToast(err.response?.data?.message || 'Gagal mengubah pengaturan.', 'error');
+                        }
+                      }}
+                    />
+                  </View>
+                  <View style={styles.loanConfigRow}>
+                    <Text style={styles.loanConfigLabel}>Izinkan Pihak Eksternal Meminjam</Text>
+                    <Switch
+                      value={loanConfig.sarpras_allow_external_loan}
+                      onValueChange={async (val) => {
+                        try {
+                          const apiUrl = await SecureStore.getItemAsync('sipena_api_url');
+                          const token = await SecureStore.getItemAsync('sipena_token');
+                          const res = await axios.put(
+                            `${apiUrl}/api/assets/loans/config`,
+                            { sarpras_allow_external_loan: val },
+                            { headers: { Authorization: `Bearer ${token}` } }
+                          );
+                          if (res.data?.success) {
+                            setLoanConfig(prev => ({ ...prev, sarpras_allow_external_loan: val }));
+                            showToast('Izin peminjaman pihak eksternal diperbarui.', 'success');
+                          }
+                        } catch (err: any) {
+                          showToast(err.response?.data?.message || 'Gagal mengubah pengaturan.', 'error');
+                        }
+                      }}
+                    />
+                  </View>
+                </View>
+              )}
+
+              {isStudentRole && !loanConfig.sarpras_allow_student_loan && (
+                <View style={styles.loanNoticeCard}>
+                  <Ionicons name="lock-closed-outline" size={18} color="#DC2626" />
+                  <Text style={styles.loanNoticeText}>
+                    Peminjaman sarpras oleh siswa saat ini dinonaktifkan oleh pihak sekolah.
+                  </Text>
+                </View>
+              )}
+
+              {/* Filter Status Pills */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                {[
+                  { key: 'ALL', label: `Semua (${loansList.length})` },
+                  { key: 'MENUNGGU', label: `Menunggu (${loanSummary.menunggu})` },
+                  { key: 'DIPINJAM', label: `Dipinjam (${loanSummary.dipinjam})` },
+                  { key: 'TERLAMBAT', label: `Terlambat (${loanSummary.terlambat})` },
+                  { key: 'DIKEMBALIKAN', label: `Kembali (${loanSummary.dikembalikan})` },
+                  { key: 'DITOLAK', label: `Ditolak (${loanSummary.ditolak})` },
+                ].map(f => (
+                  <TouchableOpacity
+                    key={f.key}
+                    style={[styles.filterPill, loanStatusFilter === f.key && styles.filterPillActiveBlue]}
+                    onPress={() => setLoanStatusFilter(f.key)}
+                  >
+                    <Text style={[styles.filterPillText, loanStatusFilter === f.key && styles.filterPillTextActive]}>
+                      {f.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              {(() => {
+                const visibleLoans = loansList.filter(l => {
+                  if (loanStatusFilter === 'ALL') return true;
+                  if (loanStatusFilter === 'TERLAMBAT') return Boolean(l.is_overdue);
+                  return l.status === loanStatusFilter;
+                });
+                if (visibleLoans.length === 0) {
+                  return (
+                    <View style={styles.emptyBox}>
+                      <Ionicons name="swap-horizontal-outline" size={40} color="#9CA3AF" />
+                      <Text style={styles.emptyTitle}>Belum ada data peminjaman</Text>
+                      <Text style={styles.emptySub}>Ketuk tombol &quot;Pinjam / Catat&quot; untuk mengajukan peminjaman sarpras.</Text>
+                    </View>
+                  );
+                }
+                return visibleLoans.map(loan => {
+                  const stColor =
+                    loan.status === 'DIPINJAM'
+                      ? { bg: '#DBEAFE', text: '#1D4ED8', label: 'Sedang Dipinjam' }
+                      : loan.status === 'DIKEMBALIKAN'
+                        ? { bg: '#DCFCE7', text: '#15803D', label: 'Dikembalikan' }
+                        : loan.status === 'DITOLAK'
+                          ? { bg: '#FEE2E2', text: '#DC2626', label: 'Ditolak' }
+                          : { bg: '#FEF3C7', text: '#B45309', label: 'Menunggu ACC' };
+
+                  const typeColor =
+                    loan.borrower_type === 'SISWA'
+                      ? { bg: '#ECFDF5', text: '#047857', label: 'Siswa' }
+                      : loan.borrower_type === 'EXTERNAL'
+                        ? { bg: '#FDF2F8', text: '#BE185D', label: 'Eksternal' }
+                        : { bg: '#EEF2FF', text: '#4338CA', label: 'Guru / Staf' };
+
+                  return (
+                    <View key={loan.id} style={styles.assetCard}>
+                      <View style={styles.assetHeader}>
+                        <View style={{ flex: 1, paddingRight: 8 }}>
+                          <Text style={styles.assetName}>
+                            {loan.asset?.name || '-'} ({loan.quantity} unit)
+                          </Text>
+                          <Text style={styles.assetCode}>{loan.loan_code}</Text>
+                        </View>
+                        <View style={[styles.conditionTag, { backgroundColor: stColor.bg }]}>
+                          <Text style={[styles.conditionText, { color: stColor.text }]}>{stColor.label}</Text>
+                        </View>
+                      </View>
+
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                        <View style={[styles.typeBadgeMini, { backgroundColor: typeColor.bg }]}>
+                          <Text style={[styles.typeBadgeMiniText, { color: typeColor.text }]}>{typeColor.label}</Text>
+                        </View>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.text }}>
+                          {loan.borrower_name}
+                        </Text>
+                        {loan.borrower_organization ? (
+                          <Text style={{ fontSize: 11, color: Colors.textLight }}>• {loan.borrower_organization}</Text>
+                        ) : null}
+                      </View>
+
+                      <Text style={{ fontSize: 12, color: '#334155', marginBottom: 4 }}>{loan.purpose}</Text>
+                      <Text style={{ fontSize: 11, color: Colors.textLight }}>
+                        Lokasi: {loan.location?.name || loan.usage_location_text || '-'} • Batas: {formatDate(loan.due_date)}
+                      </Text>
+
+                      {loan.is_overdue && (
+                        <View style={styles.overdueBanner}>
+                          <Ionicons name="warning-outline" size={14} color="#DC2626" />
+                          <Text style={styles.overdueText}>Melewati batas waktu pengembalian!</Text>
+                        </View>
+                      )}
+                      {loan.rejection_reason ? (
+                        <Text style={{ fontSize: 11, color: '#DC2626', marginTop: 4 }}>Alasan tolak: {loan.rejection_reason}</Text>
+                      ) : null}
+
+                      {isSarprasManager && loan.status === 'MENUNGGU' && (
+                        <View style={styles.assetActionRow}>
+                          <TouchableOpacity
+                            style={styles.loanApproveBtn}
+                            onPress={async () => {
+                              try {
+                                const apiUrl = await SecureStore.getItemAsync('sipena_api_url');
+                                const token = await SecureStore.getItemAsync('sipena_token');
+                                const res = await axios.post(`${apiUrl}/api/assets/loans/${loan.id}/approve`, {}, {
+                                  headers: { Authorization: `Bearer ${token}` }
+                                });
+                                if (res.data?.success) {
+                                  showToast('Peminjaman disetujui & diserahkan.', 'success');
+                                  fetchSarprasData();
+                                }
+                              } catch (err: any) {
+                                showToast(err.response?.data?.message || 'Gagal menyetujui.', 'error');
+                              }
+                            }}
+                          >
+                            <Ionicons name="checkmark-circle-outline" size={14} color="#FFFFFF" />
+                            <Text style={styles.loanApproveBtnText}>Setujui & Serahkan</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.cardLaporBtn}
+                            onPress={() => {
+                              setSelectedLoanForAction(loan);
+                              setRejectReason('');
+                              setIsRejectModalOpen(true);
+                            }}
+                          >
+                            <Ionicons name="close-circle-outline" size={14} color="#EF4444" />
+                            <Text style={styles.cardLaporBtnText}>Tolak</Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+
+                      {isSarprasManager && loan.status === 'DIPINJAM' && (
+                        <View style={styles.assetActionRow}>
+                          <TouchableOpacity
+                            style={styles.loanReturnBtn}
+                            onPress={() => {
+                              setSelectedLoanForAction(loan);
+                              setReturnCondition('Baik');
+                              setReturnNotes('');
+                              setIsReturnModalOpen(true);
+                            }}
+                          >
+                            <Ionicons name="return-down-back-outline" size={14} color="#FFFFFF" />
+                            <Text style={styles.loanApproveBtnText}>Konfirmasi Pengembalian</Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  );
+                });
+              })()}
             </View>
           )}
         </ScrollView>
@@ -1337,6 +1751,440 @@ export default function SarprasModuleScreen() {
         </View>
       </Modal>
 
+      {/* =============================================================== */}
+      {/* MODAL 5: FORM PENGAJUAN / CATAT PEMINJAMAN SARPRAS               */}
+      {/* =============================================================== */}
+      <Modal
+        visible={isLoanModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsLoanModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: SCREEN_HEIGHT * 0.88 }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Pinjam Sarpras Sekolah</Text>
+              <TouchableOpacity onPress={() => setIsLoanModalOpen(false)}>
+                <Ionicons name="close" size={22} color={Colors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <Text style={styles.fieldLabel}>1. Pilih Barang (misal: Proyektor) *</Text>
+              <TextInput
+                style={styles.inputBox}
+                placeholder="Cari nama barang sarpras..."
+                value={loanAssetSearch}
+                onChangeText={setLoanAssetSearch}
+                placeholderTextColor={Colors.textLight}
+              />
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8, marginBottom: 4 }}>
+                {assets
+                  .filter(a => (a.available_qty ?? a.quantity) > 0 && a.condition !== 'Rusak Berat')
+                  .filter(a => !loanAssetSearch.trim() || a.name.toLowerCase().includes(loanAssetSearch.toLowerCase()))
+                  .map(a => {
+                    const selected = String(loanForm.asset_id) === String(a.id);
+                    return (
+                      <TouchableOpacity
+                        key={a.id}
+                        style={[styles.pickerChip, selected && styles.pickerChipActive]}
+                        onPress={() => setLoanForm(prev => ({ ...prev, asset_id: a.id }))}
+                      >
+                        <Text style={[styles.pickerChipText, selected && styles.pickerChipTextActive]}>
+                          {a.name} ({a.available_qty ?? a.quantity}/{a.quantity})
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+              </ScrollView>
+
+              <Text style={styles.fieldLabel}>Jumlah Unit *</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <TouchableOpacity
+                  style={styles.qtyStepBtn}
+                  onPress={() => setLoanForm(prev => ({ ...prev, quantity: Math.max(1, prev.quantity - 1) }))}
+                >
+                  <Ionicons name="remove" size={16} color={Colors.text} />
+                </TouchableOpacity>
+                <Text style={{ fontSize: 15, fontWeight: '800', color: Colors.text }}>{loanForm.quantity}</Text>
+                <TouchableOpacity
+                  style={styles.qtyStepBtn}
+                  onPress={() => setLoanForm(prev => ({ ...prev, quantity: prev.quantity + 1 }))}
+                >
+                  <Ionicons name="add" size={16} color={Colors.text} />
+                </TouchableOpacity>
+              </View>
+
+              {isSarprasManager && (
+                <>
+                  <Text style={styles.fieldLabel}>Tipe Peminjam *</Text>
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 2 }}>
+                    {(['GURU', 'SISWA', 'EXTERNAL'] as const).map(bt => {
+                      const disabled = bt === 'EXTERNAL' && !loanConfig.sarpras_allow_external_loan;
+                      const selected = loanForm.borrower_type === bt;
+                      return (
+                        <TouchableOpacity
+                          key={bt}
+                          disabled={disabled}
+                          style={[
+                            styles.pickerChip,
+                            selected && styles.pickerChipActive,
+                            disabled && { opacity: 0.45 }
+                          ]}
+                          onPress={() => setLoanForm(prev => ({ ...prev, borrower_type: bt, teacher_id: '', student_id: '' }))}
+                        >
+                          <Text style={[styles.pickerChipText, selected && styles.pickerChipTextActive]}>
+                            {bt === 'GURU' ? 'Guru' : bt === 'SISWA' ? 'Siswa' : 'Eksternal'}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  {loanForm.borrower_type === 'GURU' && (
+                    <>
+                      <Text style={styles.fieldLabel}>Pilih Guru *</Text>
+                      <TextInput
+                        style={styles.inputBox}
+                        placeholder="Ketik nama guru..."
+                        value={loanPersonSearch}
+                        onChangeText={setLoanPersonSearch}
+                        placeholderTextColor={Colors.textLight}
+                      />
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
+                        {loanTeachers
+                          .filter(t => !loanPersonSearch.trim() || t.name.toLowerCase().includes(loanPersonSearch.toLowerCase()))
+                          .slice(0, 20)
+                          .map(t => (
+                            <TouchableOpacity
+                              key={t.id}
+                              style={[styles.pickerChip, loanForm.teacher_id === t.id && styles.pickerChipActive]}
+                              onPress={() => setLoanForm(prev => ({ ...prev, teacher_id: t.id }))}
+                            >
+                              <Text style={[styles.pickerChipText, loanForm.teacher_id === t.id && styles.pickerChipTextActive]}>
+                                {t.name}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                      </ScrollView>
+                    </>
+                  )}
+
+                  {loanForm.borrower_type === 'SISWA' && (
+                    <>
+                      <Text style={styles.fieldLabel}>Pilih Siswa *</Text>
+                      <TextInput
+                        style={styles.inputBox}
+                        placeholder="Ketik nama atau kelas siswa..."
+                        value={loanPersonSearch}
+                        onChangeText={setLoanPersonSearch}
+                        placeholderTextColor={Colors.textLight}
+                      />
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
+                        {loanStudents
+                          .filter(s => !loanPersonSearch.trim() || `${s.name} ${s.class_name || ''}`.toLowerCase().includes(loanPersonSearch.toLowerCase()))
+                          .slice(0, 20)
+                          .map(s => (
+                            <TouchableOpacity
+                              key={s.id}
+                              style={[styles.pickerChip, loanForm.student_id === s.id && styles.pickerChipActive]}
+                              onPress={() => setLoanForm(prev => ({ ...prev, student_id: s.id }))}
+                            >
+                              <Text style={[styles.pickerChipText, loanForm.student_id === s.id && styles.pickerChipTextActive]}>
+                                {s.name}{s.class_name ? ` (${s.class_name})` : ''}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                      </ScrollView>
+                    </>
+                  )}
+
+                  {loanForm.borrower_type === 'EXTERNAL' && (
+                    <>
+                      <Text style={styles.fieldLabel}>Nama Lengkap Peminjam Eksternal *</Text>
+                      <TextInput
+                        style={styles.inputBox}
+                        value={loanForm.borrower_name}
+                        onChangeText={v => setLoanForm(prev => ({ ...prev, borrower_name: v }))}
+                        placeholder="Nama penanggung jawab"
+                      />
+                      <Text style={styles.fieldLabel}>No. HP / WhatsApp *</Text>
+                      <TextInput
+                        style={styles.inputBox}
+                        keyboardType="phone-pad"
+                        value={loanForm.borrower_phone}
+                        onChangeText={v => setLoanForm(prev => ({ ...prev, borrower_phone: v }))}
+                        placeholder="08xxxxxxxxxx"
+                      />
+                      <Text style={styles.fieldLabel}>Asal Instansi / Organisasi *</Text>
+                      <TextInput
+                        style={styles.inputBox}
+                        value={loanForm.borrower_organization}
+                        onChangeText={v => setLoanForm(prev => ({ ...prev, borrower_organization: v }))}
+                        placeholder="Misal: Karang Taruna / Dinas ..."
+                      />
+                      <Text style={styles.fieldLabel}>No. Identitas (KTP / Surat Tugas)</Text>
+                      <TextInput
+                        style={styles.inputBox}
+                        value={loanForm.borrower_identity}
+                        onChangeText={v => setLoanForm(prev => ({ ...prev, borrower_identity: v }))}
+                        placeholder="Opsional"
+                      />
+                    </>
+                  )}
+                </>
+              )}
+
+              <Text style={styles.fieldLabel}>Ruangan / Lokasi Pemakaian</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 6 }}>
+                {rooms.map(r => (
+                  <TouchableOpacity
+                    key={r.id}
+                    style={[styles.pickerChip, loanForm.usage_location_id === r.id && styles.pickerChipActive]}
+                    onPress={() => setLoanForm(prev => ({ ...prev, usage_location_id: prev.usage_location_id === r.id ? '' : r.id }))}
+                  >
+                    <Text style={[styles.pickerChipText, loanForm.usage_location_id === r.id && styles.pickerChipTextActive]}>
+                      {r.name}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              <TextInput
+                style={styles.inputBox}
+                placeholder="Atau ketik keterangan lokasi (misal: Kelas XI IPA 1)..."
+                value={loanForm.usage_location_text}
+                onChangeText={v => setLoanForm(prev => ({ ...prev, usage_location_text: v }))}
+                placeholderTextColor={Colors.textLight}
+              />
+
+              <Text style={styles.fieldLabel}>Durasi Peminjaman</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {[
+                  { id: '2h' as const, label: '2 Jam' },
+                  { id: '4h' as const, label: '4 Jam' },
+                  { id: 'eod' as const, label: 'Sampai Sore (16:00)' },
+                  { id: '1d' as const, label: '1 Hari (24 Jam)' },
+                ].map(p => (
+                  <TouchableOpacity
+                    key={p.id}
+                    style={[styles.pickerChip, loanDurationPreset === p.id && styles.pickerChipActive]}
+                    onPress={() => setLoanDurationPreset(p.id)}
+                  >
+                    <Text style={[styles.pickerChipText, loanDurationPreset === p.id && styles.pickerChipTextActive]}>
+                      {p.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.fieldLabel}>Keperluan Peminjaman *</Text>
+              <TextInput
+                style={[styles.inputBox, { height: 70, textAlignVertical: 'top' }]}
+                multiline
+                placeholder="Contoh: Presentasi mapel Fisika jam ke 3-4..."
+                value={loanForm.purpose}
+                onChangeText={v => setLoanForm(prev => ({ ...prev, purpose: v }))}
+                placeholderTextColor={Colors.textLight}
+              />
+
+              {isSarprasManager && (
+                <View style={[styles.loanConfigRow, { marginTop: 10 }]}>
+                  <Text style={styles.loanConfigLabel}>Langsung Setujui & Serahkan</Text>
+                  <Switch
+                    value={loanForm.auto_approve}
+                    onValueChange={val => setLoanForm(prev => ({ ...prev, auto_approve: val }))}
+                  />
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={[styles.confirmCompleteBtn, { backgroundColor: '#0284C7', opacity: isSubmittingLoan ? 0.6 : 1 }]}
+                disabled={isSubmittingLoan}
+                onPress={async () => {
+                  if (!loanForm.asset_id) {
+                    showToast('Pilih barang sarpras terlebih dahulu.', 'warning');
+                    return;
+                  }
+                  if (!loanForm.purpose.trim()) {
+                    showToast('Isi keperluan peminjaman.', 'warning');
+                    return;
+                  }
+                  setIsSubmittingLoan(true);
+                  try {
+                    const now = new Date();
+                    let due = new Date(now.getTime() + 4 * 60 * 60 * 1000);
+                    if (loanDurationPreset === '2h') due = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+                    else if (loanDurationPreset === '1d') due = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+                    else if (loanDurationPreset === 'eod') {
+                      due = new Date(now);
+                      due.setHours(16, 0, 0, 0);
+                      if (due <= now) due.setDate(due.getDate() + 1);
+                    }
+
+                    const apiUrl = await SecureStore.getItemAsync('sipena_api_url');
+                    const token = await SecureStore.getItemAsync('sipena_token');
+                    const res = await axios.post(
+                      `${apiUrl}/api/assets/loans`,
+                      {
+                        ...loanForm,
+                        loan_date: now.toISOString(),
+                        due_date: due.toISOString(),
+                      },
+                      { headers: { Authorization: `Bearer ${token}` } }
+                    );
+                    if (res.data?.success) {
+                      showToast(res.data.message || 'Pengajuan peminjaman berhasil dikirim!', 'success');
+                      setIsLoanModalOpen(false);
+                      fetchSarprasData();
+                    }
+                  } catch (err: any) {
+                    showToast(err.response?.data?.message || 'Gagal mengajukan peminjaman.', 'error');
+                  } finally {
+                    setIsSubmittingLoan(false);
+                  }
+                }}
+              >
+                <Ionicons name="checkmark-circle-outline" size={18} color="#FFFFFF" />
+                <Text style={styles.confirmCompleteBtnText}>
+                  {isSubmittingLoan ? 'Memproses...' : 'Kirim Peminjaman'}
+                </Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* =============================================================== */}
+      {/* MODAL 6: TOLAK PENGAJUAN PEMINJAMAN                            */}
+      {/* =============================================================== */}
+      <Modal
+        visible={isRejectModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setIsRejectModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Tolak Pengajuan Pinjam</Text>
+              <TouchableOpacity onPress={() => setIsRejectModalOpen(false)}>
+                <Ionicons name="close" size={22} color={Colors.text} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.fieldLabel}>Alasan Penolakan</Text>
+            <TextInput
+              style={[styles.inputBox, { height: 70, textAlignVertical: 'top' }]}
+              multiline
+              placeholder="Misal: Proyektor dipakai ujian CBT"
+              value={rejectReason}
+              onChangeText={setRejectReason}
+            />
+            <TouchableOpacity
+              style={styles.submitDamageBtn}
+              onPress={async () => {
+                if (!selectedLoanForAction) return;
+                try {
+                  const apiUrl = await SecureStore.getItemAsync('sipena_api_url');
+                  const token = await SecureStore.getItemAsync('sipena_token');
+                  const res = await axios.post(
+                    `${apiUrl}/api/assets/loans/${selectedLoanForAction.id}/reject`,
+                    { rejection_reason: rejectReason },
+                    { headers: { Authorization: `Bearer ${token}` } }
+                  );
+                  if (res.data?.success) {
+                    showToast('Pengajuan ditolak.', 'info');
+                    setIsRejectModalOpen(false);
+                    fetchSarprasData();
+                  }
+                } catch (err: any) {
+                  showToast(err.response?.data?.message || 'Gagal menolak.', 'error');
+                }
+              }}
+            >
+              <Text style={styles.submitDamageBtnText}>Konfirmasi Tolak</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* =============================================================== */}
+      {/* MODAL 7: KONFIRMASI PENGEMBALIAN BARANG                         */}
+      {/* =============================================================== */}
+      <Modal
+        visible={isReturnModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsReturnModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Konfirmasi Pengembalian</Text>
+              <TouchableOpacity onPress={() => setIsReturnModalOpen(false)}>
+                <Ionicons name="close" size={22} color={Colors.text} />
+              </TouchableOpacity>
+            </View>
+            {selectedLoanForAction && (
+              <View style={styles.selectedAssetBox}>
+                <Text style={styles.selectedAssetTitle}>
+                  {selectedLoanForAction.asset?.name} ({selectedLoanForAction.quantity} unit)
+                </Text>
+                <Text style={styles.selectedAssetSub}>
+                  {selectedLoanForAction.borrower_name} • {selectedLoanForAction.loan_code}
+                </Text>
+              </View>
+            )}
+            <Text style={styles.fieldLabel}>Kondisi Barang Saat Kembali *</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+              {(['Baik', 'Rusak Ringan', 'Rusak Berat', 'Hilang'] as const).map(c => (
+                <TouchableOpacity
+                  key={c}
+                  style={[styles.pickerChip, returnCondition === c && styles.pickerChipActive]}
+                  onPress={() => setReturnCondition(c)}
+                >
+                  <Text style={[styles.pickerChipText, returnCondition === c && styles.pickerChipTextActive]}>
+                    {c}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={styles.fieldLabel}>Catatan Pengembalian</Text>
+            <TextInput
+              style={[styles.inputBox, { height: 70, textAlignVertical: 'top' }]}
+              multiline
+              placeholder="Misal: Kabel HDMI & tas lengkap"
+              value={returnNotes}
+              onChangeText={setReturnNotes}
+            />
+            <TouchableOpacity
+              style={styles.confirmCompleteBtn}
+              onPress={async () => {
+                if (!selectedLoanForAction) return;
+                try {
+                  const apiUrl = await SecureStore.getItemAsync('sipena_api_url');
+                  const token = await SecureStore.getItemAsync('sipena_token');
+                  const res = await axios.post(
+                    `${apiUrl}/api/assets/loans/${selectedLoanForAction.id}/return`,
+                    { condition_after: returnCondition, return_notes: returnNotes },
+                    { headers: { Authorization: `Bearer ${token}` } }
+                  );
+                  if (res.data?.success) {
+                    showToast('Barang berhasil dikembalikan.', 'success');
+                    setIsReturnModalOpen(false);
+                    fetchSarprasData();
+                  }
+                } catch (err: any) {
+                  showToast(err.response?.data?.message || 'Gagal mengembalikan barang.', 'error');
+                }
+              }}
+            >
+              <Ionicons name="checkmark-done" size={18} color="#FFFFFF" />
+              <Text style={styles.confirmCompleteBtnText}>Simpan Pengembalian</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       {/* Toast Notification */}
       <Toast
         visible={toast.visible}
@@ -1436,19 +2284,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     paddingHorizontal: 16,
     paddingVertical: 10,
-    backgroundColor: '#FFFFFF',
-    marginTop: 12,
-    gap: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#EEEEEE',
+    gap: 8,
+    alignItems: 'center',
   },
   tabButton: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
+    gap: 5,
     paddingVertical: 8,
+    paddingHorizontal: 12,
     borderRadius: 8,
     backgroundColor: '#F3F4F6',
   },
@@ -2212,5 +3057,172 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '700',
     fontSize: 13,
+  },
+  tabScrollWrap: {
+    flexGrow: 0,
+    backgroundColor: '#FFFFFF',
+    marginTop: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEEEEE',
+  },
+  cardPinjamBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  cardPinjamBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#059669',
+  },
+  loanAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#0284C7',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  loanAddBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  loanConfigCard: {
+    backgroundColor: '#F0F9FF',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+  },
+  loanConfigTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0369A1',
+    marginBottom: 6,
+  },
+  loanConfigRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  loanConfigLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.text,
+    flex: 1,
+  },
+  loanNoticeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  loanNoticeText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#B91C1C',
+  },
+  typeBadgeMini: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  typeBadgeMiniText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  overdueBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEF2F2',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    marginTop: 6,
+  },
+  overdueText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#DC2626',
+  },
+  loanApproveBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: '#2563EB',
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  loanReturnBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: '#059669',
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  loanApproveBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pickerChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    marginRight: 6,
+  },
+  pickerChipActive: {
+    backgroundColor: '#E0F2FE',
+    borderColor: '#0284C7',
+  },
+  pickerChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  pickerChipTextActive: {
+    color: '#0369A1',
+    fontWeight: '700',
+  },
+  qtyStepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyBox: {
+    alignItems: 'center',
+    paddingVertical: 32,
   },
 });
